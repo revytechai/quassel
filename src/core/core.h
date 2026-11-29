@@ -32,6 +32,7 @@
 #include <QTimer>
 #include <QVariant>
 
+#include "agentpolicy.h"
 #include "authenticator.h"
 #include "bufferinfo.h"
 #include "deferredptr.h"
@@ -48,6 +49,8 @@
 class CoreAuthHandler;
 class CoreSession;
 class InternalPeer;
+class McpServer;
+class McpTokenIndex;
 class SessionThread;
 class SignalProxy;
 
@@ -136,6 +139,9 @@ public:
      */
     static inline UserId getUserId(const QString& userName)
     {
+        if (!hasInstance() || !instance()->_storage) {
+            return UserId();
+        }
         return instance()->_storage->getUserId(userName);
     }
 
@@ -174,8 +180,19 @@ public:
      */
     static inline QVariant getUserSetting(UserId userId, const QString& settingName, const QVariant& defaultValue = QVariant())
     {
+        if (!hasInstance() || !instance()->_storage) {
+            return defaultValue;
+        }
         return instance()->_storage->getUserSetting(userId, settingName, defaultValue);
     }
+
+    /* Admin and Account Policy handling */
+    static bool isUserAdmin(UserId userId);
+    static bool setUserAdmin(UserId userId, bool isAdmin);
+    static AccountType accountType(UserId userId);
+    static bool setAccountType(UserId userId, AccountType type);
+    static AgentPolicy agentPolicy(UserId userId);
+    static void setAgentPolicy(UserId userId, const AgentPolicy& policy);
 
     /* Identity handling */
     static inline IdentityId createIdentity(UserId user, CoreIdentity& identity)
@@ -225,7 +242,13 @@ public:
      *  \param user        The core user
      *  \return std::vector<NetworkInfo>.
      */
-    static inline std::vector<NetworkInfo> networks(UserId user) { return instance()->_storage->networks(user); }
+    static inline std::vector<NetworkInfo> networks(UserId user)
+    {
+        if (!hasInstance() || !instance()->_storage) {
+            return {};
+        }
+        return instance()->_storage->networks(user);
+    }
 
     //! Get a list of Networks to restore
     /** Return a list of networks the user was connected at the time of core shutdown
@@ -233,7 +256,13 @@ public:
      *
      *  \param user  The User Id in question
      */
-    static inline std::vector<NetworkId> connectedNetworks(UserId user) { return instance()->_storage->connectedNetworks(user); }
+    static inline std::vector<NetworkId> connectedNetworks(UserId user)
+    {
+        if (!hasInstance() || !instance()->_storage) {
+            return {};
+        }
+        return instance()->_storage->connectedNetworks(user);
+    }
 
     //! Update the connected state of a network
     /** \note This method is threadsafe
@@ -479,7 +508,13 @@ public:
      *  \param user  The user whose buffers we request
      *  \return A list of the BufferInfos for all buffers as requested
      */
-    static inline std::vector<BufferInfo> requestBuffers(UserId user) { return instance()->_storage->requestBuffers(user); }
+    static inline std::vector<BufferInfo> requestBuffers(UserId user)
+    {
+        if (!hasInstance() || !instance()->_storage) {
+            return {};
+        }
+        return instance()->_storage->requestBuffers(user);
+    }
 
     //! Request a list of BufferIds for a given NetworkId
     /** \note This method is threadsafe.
@@ -678,6 +713,13 @@ public:
     inline OidentdConfigGenerator* oidentdConfigGenerator() const { return _oidentdConfigGenerator; }
     inline IdentServer* identServer() const { return _identServer; }
     inline MetricsServer* metricsServer() const { return _metricsServer; }
+    inline Storage* storage() const { return _storage.get(); }
+    inline McpTokenIndex* mcpTokenIndex() const { return _mcpTokenIndex; }
+    inline McpServer* mcpServer() const { return _mcpServer; }
+    static inline bool hasInstance() { return Singleton<Core>::hasInstance(); }
+    static inline Core* instanceOrNull() { return Singleton<Core>::instanceOrNull(); }
+    static inline bool mcpEnabled() { return hasInstance() && instance()->_mcpServer != nullptr; }
+    static QString mcpEndpointUrl();
 
     static const int AddClientEventId;
 
@@ -723,6 +765,12 @@ public slots:
                       const QVariantMap& authSetupMap);
 
     void connectInternalPeer(QPointer<InternalPeer> peer);
+
+    /* Session lifecycle methods */
+    QList<UserId> activeSessionUsers() const;
+    SessionThread* activeSession(UserId userId) const;
+    SessionThread* ensureSession(UserId userId, bool restoreState = true);
+    bool stopSession(UserId userId);
 
 protected:
     void customEvent(QEvent* event) override;
@@ -805,6 +853,8 @@ private:
 
     IdentServer* _identServer{nullptr};
     MetricsServer* _metricsServer{nullptr};
+    McpTokenIndex* _mcpTokenIndex{nullptr};
+    McpServer* _mcpServer{nullptr};
 
     bool _initialized{false};
     bool _configured{false};

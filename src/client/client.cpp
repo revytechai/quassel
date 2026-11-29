@@ -25,6 +25,7 @@
 
 #include "abstractmessageprocessor.h"
 #include "abstractui.h"
+#include "adminmanager.h"
 #include "bufferinfo.h"
 #include "buffermodel.h"
 #include "buffersettings.h"
@@ -45,6 +46,7 @@
 #include "dccconfig.h"
 #include "ircchannel.h"
 #include "ircuser.h"
+#include "mcptokenmanager.h"
 #include "message.h"
 #include "messagemodel.h"
 #include "network.h"
@@ -132,12 +134,16 @@ AbstractUi* Client::mainUi()
 
 bool Client::isCoreFeatureEnabled(Quassel::Feature feature)
 {
-    return coreConnection()->peer() ? coreConnection()->peer()->hasFeature(feature) : false;
+    auto* inst = instanceOrNull();
+    return inst && inst->coreConnection() && inst->coreConnection()->peer()
+        ? inst->coreConnection()->peer()->hasFeature(feature)
+        : false;
 }
 
 bool Client::isConnected()
 {
-    return instance()->_connected;
+    auto* inst = instanceOrNull();
+    return inst && inst->_connected;
 }
 
 bool Client::internalCore()
@@ -366,6 +372,17 @@ void Client::setSyncedToCore()
     // Listen to network removed events
     connect(this, &Client::networkRemoved, _highlightRuleManager, &HighlightRuleManager::networkRemoved);
 
+    // create McpTokenManager and AdminManager if core supports them
+    if (isCoreFeatureEnabled(Quassel::Feature::McpTokenManagement)) {
+        Q_ASSERT(!_mcpTokenManager);
+        _mcpTokenManager = new McpTokenManager(this);
+        p->synchronize(mcpTokenManager());
+
+        Q_ASSERT(!_adminManager);
+        _adminManager = new AdminManager(this);
+        p->synchronize(adminManager());
+    }
+
     /*  not ready yet
         // create TransferManager and DccConfig if core supports them
         Q_ASSERT(!_dccConfig);
@@ -479,6 +496,16 @@ void Client::setDisconnectedFromCore()
     if (_highlightRuleManager) {
         _highlightRuleManager->deleteLater();
         _highlightRuleManager = nullptr;
+    }
+
+    if (_mcpTokenManager) {
+        _mcpTokenManager->deleteLater();
+        _mcpTokenManager = nullptr;
+    }
+
+    if (_adminManager) {
+        _adminManager->deleteLater();
+        _adminManager = nullptr;
     }
 
     if (_transferManager) {
@@ -662,4 +689,14 @@ void Client::corePasswordChanged(PeerPtr, bool success)
     if (success)
         coreAccountModel()->save();
     emit passwordChanged(success);
+}
+
+McpTokenManager* Client::mcpTokenManager()
+{
+    return instanceOrNull() ? instanceOrNull()->_mcpTokenManager : nullptr;
+}
+
+AdminManager* Client::adminManager()
+{
+    return instanceOrNull() ? instanceOrNull()->_adminManager : nullptr;
 }

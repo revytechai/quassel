@@ -20,9 +20,12 @@
 
 #pragma once
 
+#include <functional>
 #include <memory>
 
+#include <QMutex>
 #include <QThread>
+#include <QWaitCondition>
 
 #include "types.h"
 
@@ -31,6 +34,10 @@ class Peer;
 class InternalPeer;
 class RemotePeer;
 
+namespace sessionthread_internal {
+class Worker;
+}
+
 class SessionThread : public QObject
 {
     Q_OBJECT
@@ -38,6 +45,8 @@ class SessionThread : public QObject
 public:
     SessionThread(UserId user, bool restoreState, bool strictIdentEnabled, QObject* parent = nullptr);
     ~SessionThread() override;
+
+    bool invokeOnSession(std::function<void(CoreSession*)> fn, int timeoutMs = 5000);
 
 public slots:
     void addClient(Peer* peer);
@@ -57,6 +66,9 @@ signals:
 private:
     QThread _sessionThread;
     bool _sessionInitialized{false};
+    QMutex _initMutex;
+    QWaitCondition _initCond;
+    sessionthread_internal::Worker* _worker{nullptr};
 
     std::vector<Peer*> _clientQueue;
 };

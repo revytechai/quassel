@@ -61,9 +61,25 @@ void SettingsDlg::coreConnectionStateChanged()
 void SettingsDlg::setItemState(QTreeWidgetItem* item)
 {
     auto* sp = qobject_cast<SettingsPage*>(item->data(0, SettingsPageRole).value<QObject*>());
-    Q_ASSERT(sp);
+    if (!sp) {
+        bool anyVisible = false;
+        bool anyEnabled = false;
+        for (int i = 0; i < item->childCount(); ++i) {
+            QTreeWidgetItem* child = item->child(i);
+            if (!child->isHidden()) {
+                anyVisible = true;
+                if (child->flags() & Qt::ItemIsEnabled) {
+                    anyEnabled = true;
+                }
+            }
+        }
+        item->setHidden(!anyVisible);
+        item->setDisabled(!anyEnabled);
+        return;
+    }
     bool disabledDueToConnection = !Client::isConnected() && sp->needsCoreConnection();
     bool disabledDueToOwnChoice = !sp->isSelectable();
+    item->setHidden(disabledDueToOwnChoice);
     item->setDisabled(disabledDueToConnection || disabledDueToOwnChoice);
 }
 
@@ -97,6 +113,7 @@ void SettingsDlg::registerSettingsPage(SettingsPage* sp)
         ui.settingsTree->setCurrentItem(item);
 
     setItemState(item);
+    setItemState(cat);
 }
 
 void SettingsDlg::selectPage(SettingsPage* sp)
@@ -145,6 +162,26 @@ void SettingsDlg::selectPage(SettingsPage* sp)
         _currentPage = sp;
     }
     setButtonStates();
+}
+
+void SettingsDlg::selectPage(const QString& category, const QString& title)
+{
+    for (int i = 0; i < ui.settingsTree->topLevelItemCount(); ++i) {
+        QTreeWidgetItem* catItem = ui.settingsTree->topLevelItem(i);
+        if (catItem->text(0) == category) {
+            if (title.isEmpty()) {
+                ui.settingsTree->setCurrentItem(catItem);
+                return;
+            }
+            for (int j = 0; j < catItem->childCount(); ++j) {
+                QTreeWidgetItem* child = catItem->child(j);
+                if (child->text(0) == title) {
+                    ui.settingsTree->setCurrentItem(child);
+                    return;
+                }
+            }
+        }
+    }
 }
 
 void SettingsDlg::itemSelected()

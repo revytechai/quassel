@@ -20,6 +20,7 @@
 
 #include "sessionthread.h"
 
+#include <QMutexLocker>
 #include <QPointer>
 #include <QTimer>
 
@@ -29,7 +30,7 @@
 #include "remotepeer.h"
 #include "signalproxy.h"
 
-namespace {
+namespace sessionthread_internal {
 
 class Worker : public QObject
 {
@@ -41,6 +42,8 @@ public:
         , _restoreState{restoreState}
         , _strictIdentEnabled{strictIdentEnabled}
     {}
+
+    CoreSession* session() const { return _session; }
 
 public slots:
     void initialize()
@@ -89,20 +92,20 @@ private:
     QPointer<CoreSession> _session;
 };
 
-}  // namespace
+}  // namespace sessionthread_internal
 
 SessionThread::SessionThread(UserId uid, bool restoreState, bool strictIdentEnabled, QObject* parent)
     : QObject(parent)
 {
-    auto worker = new Worker(uid, restoreState, strictIdentEnabled);
-    worker->moveToThread(&_sessionThread);
-    connect(&_sessionThread, &QThread::started, worker, &Worker::initialize);
-    connect(&_sessionThread, &QThread::finished, worker, &QObject::deleteLater);
-    connect(worker, &Worker::initialized, this, &SessionThread::onSessionInitialized);
-    connect(worker, &QObject::destroyed, this, &SessionThread::onSessionDestroyed);
+    _worker = new sessionthread_internal::Worker(uid, restoreState, strictIdentEnabled);
+    _worker->moveToThread(&_sessionThread);
+    connect(&_sessionThread, &QThread::started, _worker, &sessionthread_internal::Worker::initialize);
+    connect(&_sessionThread, &QThread::finished, _worker, &QObject::deleteLater);
+    connect(_worker, &sessionthread_internal::Worker::initialized, this, &SessionThread::onSessionInitialized);
+    connect(_worker, &QObject::destroyed, this, &SessionThread::onSessionDestroyed);
 
-    connect(this, &SessionThread::addClientToWorker, worker, &Worker::addClient);
-    connect(this, &SessionThread::shutdownSession, worker, &Worker::shutdown);
+    connect(this, &SessionThread::addClientToWorker, _worker, &sessionthread_internal::Worker::addClient);
+    connect(this, &SessionThread::shutdownSession, _worker, &sessionthread_internal::Worker::shutdown);
 
     // Defer thread start through the event loop, so the SessionThread instance is fully constructed before
     QTimer::singleShot(0, &_sessionThread, SLOT(start()));
@@ -120,9 +123,48 @@ void SessionThread::shutdown()
     emit shutdownSession();
 }
 
+bool SessionThread::invokeOnSession(std::function<void(CoreSession*)> fn, int timeoutMs)
+{
+    if (!_sessionInitialized) {
+        QMutexLocker locker(&_initMutex);
+        if (!_sessionInitialized) {
+            if (!_initCond.wait(&_initMutex, timeoutMs)) {
+                qWarning() << "SessionThread::invokeOnSession timed out waiting for session initialization";
+                return false;
+            }
+        }
+    }
+
+    if (!_worker) {
+        return false;
+    }
+
+    if (QThread::currentThread() == &_sessionThread) {
+        if (_worker->session()) {
+            fn(_worker->session());
+            return true;
+        }
+        return false;
+    }
+
+    bool executed = false;
+    bool ok = QMetaObject::invokeMethod(_worker, [this, &fn, &executed]() {
+        if (_worker && _worker->session()) {
+            fn(_worker->session());
+            executed = true;
+        }
+    }, Qt::BlockingQueuedConnection);
+
+    return ok && executed;
+}
+
 void SessionThread::onSessionInitialized()
 {
-    _sessionInitialized = true;
+    {
+        QMutexLocker locker(&_initMutex);
+        _sessionInitialized = true;
+        _initCond.wakeAll();
+    }
     for (auto&& peer : _clientQueue) {
         peer->setParent(nullptr);
         peer->moveToThread(&_sessionThread);
@@ -133,6 +175,12 @@ void SessionThread::onSessionInitialized()
 
 void SessionThread::onSessionDestroyed()
 {
+    {
+        QMutexLocker locker(&_initMutex);
+        _sessionInitialized = false;
+        _worker = nullptr;
+        _initCond.wakeAll();
+    }
     emit shutdownComplete(this);
 }
 

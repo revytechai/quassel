@@ -2,6 +2,7 @@
 # $FOOsettingspage.cpp, $FOOsettingspage.h and $FOOsettingspage.ui
 
 set(SETTINGSPAGES
+    adminusers
     aliases
     appearance
     backlog
@@ -19,6 +20,7 @@ set(SETTINGSPAGES
     ignorelist
     inputwidget
     itemview
+    mcptokens
     networks
     topicwidget
 )
@@ -35,12 +37,14 @@ set(SP_SOURCES
 )
 
 set(SP_FORMS
+    adminusereditdlg.ui
     buffervieweditdlg.ui
     capseditdlg.ui
     coreaccounteditdlg.ui
     createidentitydlg.ui
     identityeditwidget.ui
     ignorelisteditdlg.ui
+    mcptokencreatedlg.ui
     networkadddlg.ui
     networkeditdlg.ui
     nickeditdlg.ui

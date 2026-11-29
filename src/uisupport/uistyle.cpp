@@ -126,6 +126,7 @@ QList<UiStyle::ThemeInfo> UiStyle::availableThemes()
     static const QList<ThemeInfo> themes = {
         {QStringLiteral("default"), QCoreApplication::translate("UiStyle", "Default (Light)"), QStringLiteral("stylesheets/default.qss")},
         {QStringLiteral("dark"), QCoreApplication::translate("UiStyle", "Modern Dark"), QStringLiteral("stylesheets/dark.qss")},
+        {QStringLiteral("miami-cyberpunk"), QCoreApplication::translate("UiStyle", "Miami Cyberpunk"), QStringLiteral("stylesheets/miami-cyberpunk.qss")},
         {QStringLiteral("tokyonight"), QCoreApplication::translate("UiStyle", "Tokyo Night"), QStringLiteral("stylesheets/tokyonight.qss")},
         {QStringLiteral("darkmonokai"), QCoreApplication::translate("UiStyle", "Dark Monokai"), QStringLiteral("stylesheets/DarkMonokai.qss")},
         {QStringLiteral("darksolarized"), QCoreApplication::translate("UiStyle", "Dark Solarized"), QStringLiteral("stylesheets/DarkSolarized.qss")},
@@ -190,6 +191,9 @@ void UiStyle::loadStyleSheet()
     QString themeSheetPath;
     if (theme == "dark") {
         themeSheetPath = Quassel::findDataFilePath("stylesheets/dark.qss");
+    }
+    else if (theme == "miami-cyberpunk") {
+        themeSheetPath = Quassel::findDataFilePath("stylesheets/miami-cyberpunk.qss");
     }
     else if (theme == "tokyonight") {
         themeSheetPath = Quassel::findDataFilePath("stylesheets/tokyonight.qss");

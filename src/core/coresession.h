@@ -24,6 +24,7 @@
 #include <vector>
 
 #include <QHash>
+#include <QQueue>
 #include <QSet>
 #include <QString>
 #include <QVariant>
@@ -42,9 +43,11 @@
 class CoreBacklogManager;
 class CoreBufferSyncer;
 class CoreBufferViewManager;
+class CoreAdminManager;
 class CoreDccConfig;
 class CoreIdentity;
 class CoreIrcListHelper;
+class CoreMcpTokenManager;
 class CoreNetwork;
 class CoreNetworkConfig;
 class CoreSessionEventProcessor;
@@ -102,8 +105,11 @@ public:
     inline CoreIgnoreListManager* ignoreListManager() { return &_ignoreListManager; }
     inline HighlightRuleManager* highlightRuleManager() { return &_highlightRuleManager; }
     inline CoreTransferManager* transferManager() const { return _transferManager; }
+    inline CoreBufferViewManager* bufferViewManager() const { return _bufferViewManager; }
     inline CoreDccConfig* dccConfig() const { return _dccConfig; }
     inline BackgroundTaskHandler* backgroundTaskHandler() const { return _backgroundTaskHandler; }
+    inline CoreMcpTokenManager* mcpTokenManager() const { return _mcpTokenManager; }
+    inline CoreAdminManager* adminManager() const { return _adminManager; }
 
     //   void attachNetworkConnection(NetworkConnection *conn);
 
@@ -216,6 +222,8 @@ private slots:
 
     void onNetworkDisconnected(NetworkId networkId);
 
+    bool checkAgentPolicyForInput(const BufferInfo& bufinfo, const QString& msg, QString* denialReason = nullptr);
+
 private:
     void processMessages();
 
@@ -238,6 +246,8 @@ private:
     QHash<NetworkId, CoreNetwork*> _networks;
     QSet<NetworkId> _networksPendingDisconnect;
 
+    QQueue<qint64> _agentMsgTimestampsMs;
+
     CoreBufferSyncer* _bufferSyncer;
     CoreBacklogManager* _backlogManager;
     CoreBufferViewManager* _bufferViewManager;
@@ -246,6 +256,8 @@ private:
     CoreNetworkConfig* _networkConfig;
     CoreInfo* _coreInfo;
     CoreTransferManager* _transferManager;
+    CoreMcpTokenManager* _mcpTokenManager{nullptr};
+    CoreAdminManager* _adminManager{nullptr};
 
     EventManager* _eventManager;
     EventStringifier* _eventStringifier;  // should eventually move into client

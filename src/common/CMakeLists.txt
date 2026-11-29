@@ -2,6 +2,8 @@ quassel_add_module(Common EXPORT)
 
 target_sources(${TARGET} PRIVATE
     abstractsignalwatcher.h
+    adminmanager.cpp
+    agentpolicy.cpp
     aliasmanager.cpp
     authhandler.cpp
     backlogmanager.cpp
@@ -31,6 +33,7 @@ target_sources(${TARGET} PRIVATE
     irctags.h
     ircuser.cpp
     logger.cpp
+    mcptokenmanager.cpp
     message.cpp
     messageevent.cpp
     network.cpp

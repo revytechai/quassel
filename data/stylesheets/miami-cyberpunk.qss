@@ -1,0 +1,383 @@
+// Miami Cyberpunk (Synthwave / Outrun Neon) Stylesheet for Quassel IRC
+// High-energy neon palette: Deep Indigo, Hot Pink, Electric Cyan, Neon Yellow, Cyber Violet
+// Solid opaque popups for Wayland/X11 compositor compatibility
+
+Palette {
+  marker-line: qlineargradient(x1: 0, y1: 0, x2: 0, y2: 1, stop:0 #ff007f, stop: 0.1 transparent);
+
+  window: #131524;
+  window-text: #e2e8f0;
+  base: #0d0f1a;
+  alternate-base: #17192c;
+  text: #f8fafc;
+  button: #1e2238;
+  button-text: #e2e8f0;
+  bright-text: #00f3ff;
+  light: #2c3254;
+  midlight: #232742;
+  mid: #4a5578;
+  dark: #0a0b14;
+  shadow: #05060a;
+  highlight: #ff007f;
+  highlighted-text: #ffffff;
+  link: #00f3ff;
+  link-visited: #b537f2;
+  tooltip-base: #131524;
+  tooltip-text: #00f3ff;
+}
+
+// ChatView Colors
+ChatView {
+  background: #0d0f1a;
+}
+
+ChatLine[label="highlight"] {
+  foreground: #ffffff;
+  background: #4a0d33;
+  allow-foreground-override: false;
+  allow-background-override: false;
+}
+
+ChatLine[label="selected"] {
+  foreground: #ffffff;
+  background: #251e3e;
+  allow-foreground-override: false;
+  allow-background-override: false;
+}
+
+ChatLine[label="hovered"] {
+  font-style: underline;
+}
+
+ChatLine::timestamp {
+  foreground: #5e6687;
+  font-family: "JetBrains Mono", "Inter", "Noto Sans Mono", "DejaVu Sans Mono", monospace;
+  font-size: 9pt;
+}
+
+ChatLine::url {
+  foreground: #00f3ff;
+}
+
+ChatLine#plain { foreground: #e2e8f0; }
+ChatLine#notice { foreground: #ffe600; }
+ChatLine#action { foreground: #ff007f; font-weight: bold; font-style: italic; }
+ChatLine#nick { foreground: #b537f2; }
+ChatLine#mode { foreground: #00f3ff; font-weight: bold; }
+ChatLine#join { foreground: #39ff14; }
+ChatLine#part { foreground: #ff7b00; }
+ChatLine#quit { foreground: #ff0055; }
+ChatLine#kick { foreground: #ff0055; font-weight: bold; }
+ChatLine#kill { foreground: #ff0055; font-weight: bold; }
+ChatLine#server { foreground: #ffe600; }
+ChatLine#info { foreground: #00f3ff; }
+ChatLine#error { foreground: #ff0055; font-weight: bold; }
+ChatLine#daychange { foreground: #7982a6; font-style: italic; }
+ChatLine#topic { foreground: #ffe600; }
+
+// Sender Colors (Neon Palette)
+ChatLine::sender#plain[sender="self"] { foreground: #00f3ff; font-weight: bold; }
+
+ChatLine::sender#plain[sender="00"] { foreground: #ff007f; }
+ChatLine::sender#plain[sender="01"] { foreground: #00f3ff; }
+ChatLine::sender#plain[sender="02"] { foreground: #ffe600; }
+ChatLine::sender#plain[sender="03"] { foreground: #39ff14; }
+ChatLine::sender#plain[sender="04"] { foreground: #b537f2; }
+ChatLine::sender#plain[sender="05"] { foreground: #ff7b00; }
+ChatLine::sender#plain[sender="06"] { foreground: #00ffa3; }
+ChatLine::sender#plain[sender="07"] { foreground: #ff0055; }
+ChatLine::sender#plain[sender="08"] { foreground: #7928ca; }
+ChatLine::sender#plain[sender="09"] { foreground: #00c8ff; }
+ChatLine::sender#plain[sender="0a"] { foreground: #ff2a85; }
+ChatLine::sender#plain[sender="0b"] { foreground: #2bf0ff; }
+ChatLine::sender#plain[sender="0c"] { foreground: #f5a623; }
+ChatLine::sender#plain[sender="0d"] { foreground: #8be9fd; }
+ChatLine::sender#plain[sender="0e"] { foreground: #ff79c6; }
+ChatLine::sender#plain[sender="0f"] { foreground: #50fa7b; }
+
+// BufferView Colors
+ChatListItem { foreground: #c8d0e7; }
+ChatListItem[state="inactive"] { foreground: #545b7a; }
+ChatListItem[state="channel-event"] { foreground: #39ff14; }
+ChatListItem[state="unread-message"] { foreground: #00f3ff; font-weight: bold; }
+ChatListItem[state="highlighted"] { foreground: #ff007f; font-weight: bold; }
+
+BufferView {
+  background: #0d0f1a;
+  color: #e2e8f0;
+  border: 1px solid #1f233a;
+  border-radius: 6px;
+  padding: 4px;
+}
+
+BufferView::item {
+  border-radius: 4px;
+  padding: 4px 6px;
+  margin: 1px 2px;
+}
+
+BufferView::item:hover {
+  background: #1a1e34;
+  color: #00f3ff;
+}
+
+BufferView::item:selected {
+  background: #251e3e;
+  color: #ff007f;
+}
+
+// NickView Colors
+NickListItem[type="category"] { foreground: #00f3ff; font-weight: bold; }
+NickListItem[type="user"] { foreground: #e2e8f0; }
+NickListItem[type="user", state="away"] { foreground: #545b7a; font-style: italic; }
+
+NickView {
+  background: #0d0f1a;
+  color: #e2e8f0;
+  border: 1px solid #1f233a;
+  border-radius: 6px;
+  padding: 4px;
+}
+
+NickView::item {
+  border-radius: 4px;
+  padding: 3px 6px;
+  margin: 1px 2px;
+}
+
+NickView::item:hover {
+  background: #1a1e34;
+  color: #00f3ff;
+}
+
+NickView::item:selected {
+  background: #251e3e;
+  color: #ff007f;
+}
+
+// MultiLineEdit Input Box
+MultiLineEdit {
+  background: #0d0f1a;
+  color: #f8fafc;
+  border: 1.5px solid #232742;
+  border-radius: 6px;
+  padding: 6px 10px;
+  selection-background-color: #ff007f;
+  selection-color: #ffffff;
+}
+
+MultiLineEdit:focus {
+  border: 1.5px solid #00f3ff;
+}
+
+// Window & Widget Controls
+QMainWindow {
+  background: #131524;
+  color: #e2e8f0;
+}
+
+QWidget {
+  color: #e2e8f0;
+}
+
+QMenuBar {
+  background: #131524;
+  color: #e2e8f0;
+  border-bottom: 1px solid #1f233a;
+  padding: 2px;
+}
+
+QMenuBar::item {
+  padding: 4px 8px;
+  border-radius: 4px;
+}
+
+QMenuBar::item:selected {
+  background: #1e2238;
+  color: #00f3ff;
+}
+
+// Strictly Opaque Menus (Wayland/X11 safety)
+QMenu {
+  background-color: #131524;
+  background: #131524;
+  color: #e2e8f0;
+  border: 1px solid #2c3254;
+  padding: 4px;
+}
+
+QMenu::item {
+  background-color: #131524;
+  background: #131524;
+  color: #e2e8f0;
+  padding: 6px 24px 6px 24px;
+}
+
+QMenu::item:selected {
+  background-color: #251e3e;
+  background: #251e3e;
+  color: #00f3ff;
+}
+
+QMenu::item:disabled {
+  color: #4a5578;
+  background-color: #131524;
+  background: #131524;
+}
+
+QMenu::separator {
+  background-color: #2c3254;
+  height: 1px;
+  margin: 4px 6px;
+}
+
+QToolBar {
+  background: #131524;
+  border-bottom: 1px solid #1f233a;
+  spacing: 6px;
+  padding: 4px 6px;
+}
+
+QToolButton {
+  background: transparent;
+  color: #e2e8f0;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  padding: 3px;
+}
+
+QToolButton:hover {
+  background: #1e2238;
+  border: 1px solid #2c3254;
+  color: #00f3ff;
+}
+
+QToolButton:pressed {
+  background: #251e3e;
+  border: 1px solid #ff007f;
+  color: #ff007f;
+}
+
+QStatusBar {
+  background: #0d0f1a;
+  color: #7982a6;
+  border-top: 1px solid #1f233a;
+}
+
+QPushButton {
+  background-color: #1e2238;
+  color: #e2e8f0;
+  border: 1px solid #2c3254;
+  border-radius: 5px;
+  padding: 5px 14px;
+  font-weight: bold;
+}
+
+QPushButton:hover {
+  background-color: #251e3e;
+  border: 1px solid #00f3ff;
+  color: #00f3ff;
+}
+
+QPushButton:pressed {
+  background-color: #ff007f;
+  border: 1px solid #ff007f;
+  color: #ffffff;
+}
+
+QPushButton:disabled {
+  background-color: #131524;
+  border-color: #1f233a;
+  color: #4a5578;
+}
+
+QLineEdit {
+  background-color: #0d0f1a;
+  color: #f8fafc;
+  border: 1px solid #232742;
+  border-radius: 5px;
+  padding: 4px 8px;
+  selection-background-color: #ff007f;
+  selection-color: #ffffff;
+}
+
+QLineEdit:focus {
+  border: 1px solid #00f3ff;
+}
+
+// Strictly Opaque ComboBox Popups
+QComboBox {
+  background-color: #1e2238;
+  color: #e2e8f0;
+  border: 1px solid #2c3254;
+  border-radius: 5px;
+  padding: 4px 8px;
+}
+
+QComboBox:hover {
+  border: 1px solid #00f3ff;
+}
+
+QComboBox QAbstractItemView {
+  background-color: #131524;
+  background: #131524;
+  color: #e2e8f0;
+  selection-background-color: #251e3e;
+  selection-color: #00f3ff;
+}
+
+QTabWidget::pane {
+  border: 1px solid #1f233a;
+  background: #131524;
+}
+
+QTabBar::tab {
+  background: #0d0f1a;
+  color: #7982a6;
+  border: 1px solid #1f233a;
+  padding: 6px 12px;
+  margin-right: 2px;
+  border-top-left-radius: 4px;
+  border-top-right-radius: 4px;
+}
+
+QTabBar::tab:selected {
+  background: #131524;
+  color: #00f3ff;
+  border-bottom-color: #131524;
+  border-top: 2px solid #ff007f;
+}
+
+QTabBar::tab:hover:!selected {
+  color: #e2e8f0;
+  background: #17192c;
+}
+
+QScrollBar:vertical {
+  background: #0d0f1a;
+  width: 10px;
+  margin: 0;
+}
+
+QScrollBar::handle:vertical {
+  background: #232742;
+  min-height: 20px;
+  border-radius: 5px;
+}
+
+QScrollBar::handle:vertical:hover {
+  background: #ff007f;
+}
+
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
+  height: 0px;
+}
+
+QToolTip {
+  background-color: #131524;
+  background: #131524;
+  color: #00f3ff;
+  border: 1px solid #00f3ff;
+  padding: 4px 8px;
+  border-radius: 4px;
+}

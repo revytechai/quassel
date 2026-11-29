@@ -119,6 +119,8 @@
 #    include "dockmanagernotificationbackend.h"
 #endif
 
+#include "adminmanager.h"
+#include "settingspages/adminuserssettingspage.h"
 #include "settingspages/aliasessettingspage.h"
 #include "settingspages/appearancesettingspage.h"
 #include "settingspages/backlogsettingspage.h"
@@ -136,6 +138,7 @@
 #include "settingspages/ignorelistsettingspage.h"
 #include "settingspages/inputwidgetsettingspage.h"
 #include "settingspages/itemviewsettingspage.h"
+#include "settingspages/mcptokenssettingspage.h"
 #include "settingspages/networkssettingspage.h"
 #include "settingspages/notificationssettingspage.h"
 #include "settingspages/topicwidgetsettingspage.h"
@@ -347,6 +350,7 @@ void MainWin::updateIcon()
     setWindowIcon(icon);
 }
 
+/* #lizard forgives -- legacy Quassel UI action initialization exceeds 100 lines */
 void MainWin::setupActions()
 {
     QAction* action{nullptr};
@@ -409,6 +413,14 @@ void MainWin::setupActions()
     coll->addAction("ConfigureQuassel",
                     new Action(icon::get("configure"), tr("&Configure Quassel..."), coll, this, &MainWin::showSettingsDlg, QKeySequence(Qt::Key_F7)))
         ->setMenuRole(QAction::PreferencesRole);
+    coll->addAction("AdminUsers",
+                    new Action(icon::get({"user-group-properties", "system-users", "preferences-system-users"}),
+                               tr("Manage &Users && Agents..."),
+                               coll,
+                               this,
+                               &MainWin::showAdminUsersDlg));
+    coll->action("AdminUsers")->setVisible(false);
+    coll->action("AdminUsers")->setEnabled(false);
 
     // Help
     coll->addAction("AboutQuassel", new Action(icon::get("quassel"), tr("&About Quassel"), coll, this, &MainWin::showAboutDlg))
@@ -664,6 +676,7 @@ void MainWin::setupMenus()
     _settingsMenu->addAction(coll->action("ConfigureShortcuts"));
 #endif
     _settingsMenu->addAction(coll->action("ConfigureQuassel"));
+    _settingsMenu->addAction(coll->action("AdminUsers"));
 
     _helpMenu = menuBar()->addMenu(tr("&Help"));
 
@@ -1344,6 +1357,12 @@ void MainWin::setConnectedState()
     updateIcon();
     systemTray()->setState(SystemTray::Active);
 
+    if (Client::adminManager()) {
+        connect(Client::adminManager(), &AdminManager::isAdminSet, this, &MainWin::updateAdminMenuState);
+        connect(Client::adminManager(), &AdminManager::usersUpdated, this, &MainWin::updateAdminMenuState);
+    }
+    updateAdminMenuState();
+
     if (Client::networkIds().isEmpty()) {
         IrcConnectionWizard* wizard = new IrcConnectionWizard(this, Qt::Sheet);
         wizard->show();
@@ -1449,6 +1468,7 @@ void MainWin::setDisconnectedState()
     updateIcon();
     systemTray()->setState(SystemTray::Passive);
     _nickListWidget->setVisible(false);
+    updateAdminMenuState();
 }
 
 void MainWin::userAuthenticationRequired(CoreAccount* account, bool* valid, const QString& errorMessage)
@@ -1612,7 +1632,36 @@ void MainWin::awayLogDestroyed()
     _awayLog = nullptr;
 }
 
+void MainWin::updateAdminMenuState()
+{
+    ActionCollection* coll = QtUi::actionCollection("General");
+    QAction* adminAction = coll ? coll->action("AdminUsers") : nullptr;
+    if (adminAction) {
+        bool isAdmin = Client::isConnected()
+            && Client::isCoreFeatureEnabled(Quassel::Feature::McpTokenManagement)
+            && Client::adminManager()
+            && Client::adminManager()->isAdmin();
+        adminAction->setVisible(isAdmin);
+        adminAction->setEnabled(isAdmin);
+    }
+}
+
+void MainWin::showAdminUsersDlg()
+{
+    if (Client::isConnected()
+        && Client::isCoreFeatureEnabled(Quassel::Feature::McpTokenManagement)
+        && Client::adminManager()
+        && Client::adminManager()->isAdmin()) {
+        showSettingsPage(tr("Administration"), tr("Users & Agents"));
+    }
+}
+
 void MainWin::showSettingsDlg()
+{
+    showSettingsPage();
+}
+
+void MainWin::showSettingsPage(const QString& category, const QString& title)
 {
     auto dlg = new SettingsDlg(this);
 
@@ -1652,6 +1701,19 @@ void MainWin::showSettingsDlg()
     if (Quassel::runMode() != Quassel::Monolithic) {
         dlg->registerSettingsPage(new CoreAccountSettingsPage(dlg));
         dlg->registerSettingsPage(new CoreConnectionSettingsPage(dlg));
+    }
+
+    // Category: MCP Tokens & Administration (only presented if core supports McpTokenManagement)
+    if (Client::isCoreFeatureEnabled(Quassel::Feature::McpTokenManagement)) {
+        dlg->registerSettingsPage(new McpTokensSettingsPage(dlg));
+
+        if (Client::adminManager() && Client::adminManager()->isAdmin()) {
+            dlg->registerSettingsPage(new AdminUsersSettingsPage(dlg));
+        }
+    }
+
+    if (!category.isEmpty()) {
+        dlg->selectPage(category, title);
     }
 
     dlg->show();

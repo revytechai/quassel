@@ -40,6 +40,9 @@ class Message;
 class MessageModel;
 class AbstractMessageProcessor;
 
+class AdminManager;
+class McpTokenManager;
+
 class Identity;
 class CertIdentity;
 class Network;
@@ -168,6 +171,9 @@ public:
 
     static void changePassword(const QString& oldPassword, const QString& newPassword);
     static void kickClient(int peerId);
+
+    static McpTokenManager* mcpTokenManager();
+    static AdminManager* adminManager();
 
     void displayIgnoreList(QString ignoreRule) { emit showIgnoreList(ignoreRule); }
 
@@ -324,6 +330,8 @@ private:
     NetworkConfig* _networkConfig{nullptr};
     ClientIgnoreListManager* _ignoreListManager{nullptr};
     HighlightRuleManager* _highlightRuleManager{nullptr};
+    McpTokenManager* _mcpTokenManager{nullptr};
+    AdminManager* _adminManager{nullptr};
     ClientTransferManager* _transferManager{nullptr};
     TransferModel* _transferModel{nullptr};
 

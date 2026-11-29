@@ -4,6 +4,7 @@ target_sources(${TARGET} PRIVATE
     abstractsqlstorage.cpp
     authenticator.cpp
     core.cpp
+    coreadminmanager.cpp
     corealiasmanager.cpp
     coreapplication.cpp
     coreauthhandler.cpp
@@ -20,6 +21,7 @@ target_sources(${TARGET} PRIVATE
     coreircchannel.cpp
     coreirclisthelper.cpp
     coreircuser.cpp
+    coremcptokenmanager.cpp
     corenetwork.cpp
     corenetworkconfig.cpp
     coresession.cpp
@@ -34,6 +36,9 @@ target_sources(${TARGET} PRIVATE
     identserver.cpp
     ircparser.cpp
     ldapescaper.cpp
+    mcpdispatcher.cpp
+    mcpserver.cpp
+    mcptokenindex.cpp
     metricsserver.cpp
     netsplit.cpp
     oidentdconfiggenerator.cpp

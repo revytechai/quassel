@@ -29,6 +29,8 @@
 #include "coresession.h"
 #include "coresettings.h"
 #include "internalpeer.h"
+#include "mcpserver.h"
+#include "mcptokenindex.h"
 #include "network.h"
 #include "postgresqlstorage.h"
 #include "quassel.h"
@@ -90,6 +92,7 @@ Core::~Core()
     syncStorage();
 }
 
+/* #lizard forgives -- legacy Quassel Core initialization and CLI handling */
 void Core::init()
 {
     _startTime = QDateTime::currentDateTime().toUTC();  // for uptime :)
@@ -201,6 +204,40 @@ void Core::init()
             throw ExitException{success ? EXIT_SUCCESS : EXIT_FAILURE};
         }
 
+        if (Quassel::isOptionSet("set-admin")) {
+            QString userName = Quassel::optionValue("set-admin");
+            UserId uid = _storage->getUserId(userName);
+            if (!uid.isValid()) {
+                qCritical() << "No such user:" << userName;
+                throw ExitException{EXIT_FAILURE};
+            }
+            bool success = setUserAdmin(uid, true);
+            if (success) {
+                qInfo() << "Successfully granted administrator privileges to user:" << userName;
+            }
+            else {
+                qCritical() << "Failed to grant administrator privileges to user:" << userName;
+            }
+            throw ExitException{success ? EXIT_SUCCESS : EXIT_FAILURE};
+        }
+
+        if (Quassel::isOptionSet("unset-admin")) {
+            QString userName = Quassel::optionValue("unset-admin");
+            UserId uid = _storage->getUserId(userName);
+            if (!uid.isValid()) {
+                qCritical() << "No such user:" << userName;
+                throw ExitException{EXIT_FAILURE};
+            }
+            bool success = setUserAdmin(uid, false);
+            if (success) {
+                qInfo() << "Successfully removed administrator privileges from user:" << userName;
+            }
+            else {
+                qCritical() << "Failed to remove administrator privileges from user:" << userName;
+            }
+            throw ExitException{success ? EXIT_SUCCESS : EXIT_FAILURE};
+        }
+
         _strictIdentEnabled = Quassel::isOptionSet("strict-ident");
         if (_strictIdentEnabled) {
             cacheSysIdent();
@@ -232,6 +269,16 @@ void Core::init()
 
         connect(&_storageSyncTimer, &QTimer::timeout, this, &Core::syncStorage);
         _storageSyncTimer.start(10 * 60 * 1000);  // 10 minutes
+
+        _mcpTokenIndex = new McpTokenIndex(this);
+        _mcpTokenIndex->reloadFromStorage();
+
+        if (Quassel::isOptionSet("mcp") || Quassel::isOptionSet("mcp-stdio")) {
+            _mcpServer = new McpServer(this);
+            if (Quassel::isOptionSet("mcp-stdio")) {
+                _mcpServer->startStdio();
+            }
+        }
     }
 
     connect(&_server, &QTcpServer::newConnection, this, &Core::incomingConnection);
@@ -385,7 +432,14 @@ QString Core::setupCore(const QString& adminUser,
     saveAuthenticatorSettings(authenticator, authSetupData);
 
     qInfo() << qPrintable(tr("Creating admin user..."));
-    _storage->addUser(adminUser, adminPassword);
+    UserId adminUid = _storage->addUser(adminUser, adminPassword);
+    if (adminUid.isValid()) {
+        setUserAdmin(adminUid, true);
+    }
+    if (!_mcpTokenIndex) {
+        _mcpTokenIndex = new McpTokenIndex(this);
+    }
+    _mcpTokenIndex->reloadFromStorage();
     cacheSysIdent();
     startListening();  // TODO check when we need this
     return QString();
@@ -609,6 +663,15 @@ QString Core::strictSysIdent(UserId user) const
     return "unknown";  // Should we just terminate the program instead?
 }
 
+QString Core::mcpEndpointUrl()
+{
+    QString port = Quassel::optionValue("mcp-port");
+    if (port.isEmpty()) {
+        port = QStringLiteral("4243");
+    }
+    return QStringLiteral("http://127.0.0.1:%1/mcp").arg(port);
+}
+
 bool Core::startListening()
 {
     // in mono mode we only start a local port if a port is specified in the cli call
@@ -671,6 +734,10 @@ bool Core::startListening()
         _metricsServer->startListening();
     }
 
+    if (_mcpServer && Quassel::isOptionSet("mcp")) {
+        _mcpServer->startListening();
+    }
+
     return success;
 }
 
@@ -682,6 +749,10 @@ void Core::stopListening(const QString& reason)
 
     if (_metricsServer) {
         _metricsServer->stopListening(reason);
+    }
+
+    if (_mcpServer) {
+        _mcpServer->stopListening(reason);
     }
 
     bool wasListening = false;
@@ -828,6 +899,35 @@ SessionThread* Core::sessionForUser(UserId uid, bool restore)
         return _sessions[uid];
 
     return (_sessions[uid] = new SessionThread(uid, restore, strictIdentEnabled(), this));
+}
+
+QList<UserId> Core::activeSessionUsers() const
+{
+    return _sessions.keys();
+}
+
+SessionThread* Core::activeSession(UserId userId) const
+{
+    return _sessions.value(userId, nullptr);
+}
+
+SessionThread* Core::ensureSession(UserId userId, bool restoreState)
+{
+    return sessionForUser(userId, restoreState);
+}
+
+bool Core::stopSession(UserId userId)
+{
+    if (!_sessions.contains(userId)) {
+        return false;
+    }
+    SessionThread* session = _sessions.value(userId);
+    if (!session) {
+        return false;
+    }
+    connect(session, &SessionThread::shutdownComplete, this, &Core::onSessionShutdown);
+    session->shutdown();
+    return true;
 }
 
 void Core::socketError(QAbstractSocket::SocketError err, const QString& errorString)
@@ -1128,6 +1228,110 @@ bool Core::canChangeUserPassword(UserId userId)
         }
     }
     return true;
+}
+
+bool Core::isUserAdmin(UserId userId)
+{
+    if (!hasInstance() || !instance()->_storage || !userId.isValid()) {
+        return false;
+    }
+
+    QVariant setting = instance()->_storage->getUserSetting(userId, "IsAdmin", QVariant());
+    if (setting.isValid()) {
+        return setting.toBool();
+    }
+
+    // Default bootstrap rule: If no user in storage has "IsAdmin" explicitly set,
+    // lowest registered user ID defaults to admin.
+    const auto allUsers = instance()->_storage->getAllAuthUserNames();
+    bool anyAdminExplicitlySet = false;
+    UserId lowestUserId{0};
+
+    for (auto it = allUsers.constBegin(); it != allUsers.constEnd(); ++it) {
+        UserId uid = it.key();
+        if (!lowestUserId.isValid() || uid < lowestUserId) {
+            lowestUserId = uid;
+        }
+        QVariant val = instance()->_storage->getUserSetting(uid, "IsAdmin", QVariant());
+        if (val.isValid()) {
+            anyAdminExplicitlySet = true;
+            if (val.toBool() && uid == userId) {
+                return true;
+            }
+        }
+    }
+
+    if (!anyAdminExplicitlySet && lowestUserId.isValid() && userId == lowestUserId) {
+        return true;
+    }
+
+    return false;
+}
+
+bool Core::setUserAdmin(UserId userId, bool isAdmin)
+{
+    if (!hasInstance() || !instance()->_storage || !userId.isValid()) {
+        return false;
+    }
+
+    if (isAdmin) {
+        // Safety check 1: Refuse to grant admin to an Agent account
+        if (accountType(userId) == AccountType::Agent) {
+            qWarning() << "Cannot grant administrator privileges to an Agent account:" << userId;
+            return false;
+        }
+        setUserSetting(userId, "IsAdmin", true);
+        return true;
+    }
+
+    // Safety check 2: Refuse to demote the last remaining admin
+    const auto allUsers = instance()->_storage->getAllAuthUserNames();
+    int adminCount = 0;
+    for (auto it = allUsers.constBegin(); it != allUsers.constEnd(); ++it) {
+        UserId uid = it.key();
+        if (isUserAdmin(uid)) {
+            adminCount++;
+        }
+    }
+
+    if (adminCount <= 1 && isUserAdmin(userId)) {
+        qWarning() << "Cannot demote the last remaining administrator:" << userId;
+        return false;
+    }
+
+    setUserSetting(userId, "IsAdmin", false);
+    return true;
+}
+
+AccountType Core::accountType(UserId userId)
+{
+    QVariant val = getUserSetting(userId, "AccountType", static_cast<int>(AccountType::Human));
+    return static_cast<AccountType>(val.toInt());
+}
+
+bool Core::setAccountType(UserId userId, AccountType type)
+{
+    if (type == AccountType::Agent) {
+        if (isUserAdmin(userId)) {
+            if (!setUserAdmin(userId, false)) {
+                return false;
+            }
+        }
+    }
+
+    setUserSetting(userId, "AccountType", static_cast<int>(type));
+    return true;
+}
+
+AgentPolicy Core::agentPolicy(UserId userId)
+{
+    QVariant val = getUserSetting(userId, "AgentPolicy", QVariantMap());
+    return AgentPolicy::fromVariantMap(val.toMap());
+}
+
+void Core::setAgentPolicy(UserId userId, const AgentPolicy& policy)
+{
+    setUserSetting(userId, "AgentPolicy", policy.toVariantMap());
 }
 
 std::unique_ptr<AbstractSqlMigrationReader> Core::getMigrationReader(Storage* storage)

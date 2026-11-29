@@ -141,6 +141,9 @@ private slots:
     void showCoreInfoDlg();
     void showAwayLog();
     void showSettingsDlg();
+    void showSettingsPage(const QString& category = QString(), const QString& title = QString());
+    void showAdminUsersDlg();
+    void updateAdminMenuState();
     void showNotificationsDlg();
     void showIgnoreList(QString newRule = QString());
     void showShortcutsDlg();

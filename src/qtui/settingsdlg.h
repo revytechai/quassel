@@ -39,7 +39,8 @@ public:
     inline SettingsPage* currentPage() const { return _currentPage; }
 
 public slots:
-    void selectPage(SettingsPage* sp);  // const QString &category, const QString &title);
+    void selectPage(SettingsPage* sp);
+    void selectPage(const QString& category, const QString& title = QString());
 
 private slots:
     void coreConnectionStateChanged();

@@ -54,6 +54,7 @@ TEST(UiStyleTest, availableThemesList)
 
     EXPECT_TRUE(ids.contains("default"));
     EXPECT_TRUE(ids.contains("dark"));
+    EXPECT_TRUE(ids.contains("miami-cyberpunk"));
     EXPECT_TRUE(ids.contains("tokyonight"));
     EXPECT_TRUE(ids.contains("darkmonokai"));
     EXPECT_TRUE(ids.contains("darksolarized"));
@@ -336,6 +337,40 @@ TEST(UiStyleTest, darkQssHasSolidDropdownAndMenuRules)
             EXPECT_FALSE(block.contains("padding:"));
         }
     }
+}
+
+TEST(UiStyleTest, miamiCyberpunkThemeValidation)
+{
+    test::QuasselTestSupport::ensureInitialized(Quassel::ClientOnly);
+
+    QString miamiQssPath = Quassel::findDataFilePath(QStringLiteral("stylesheets/miami-cyberpunk.qss"));
+    if (miamiQssPath.isEmpty()) {
+        miamiQssPath = QStringLiteral(":/data/stylesheets/miami-cyberpunk.qss");
+    }
+
+    QFile file(miamiQssPath);
+    if (!file.exists()) {
+        file.setFileName(QStringLiteral("data/stylesheets/miami-cyberpunk.qss"));
+    }
+    if (!file.exists()) {
+        file.setFileName(QStringLiteral("../data/stylesheets/miami-cyberpunk.qss"));
+    }
+
+    ASSERT_TRUE(file.open(QFile::ReadOnly));
+    QString content = QString::fromUtf8(file.readAll());
+
+    EXPECT_TRUE(content.contains("#ff007f") || content.contains("#ff2a85")); // Neon pink
+    EXPECT_TRUE(content.contains("#00f3ff"));                                // Electric cyan
+    EXPECT_TRUE(content.contains("QMenu {"));
+    EXPECT_TRUE(content.contains("background-color: #131524"));
+
+    // Ensure opaque dropdowns
+    int pos = content.indexOf("QComboBox QAbstractItemView {");
+    ASSERT_NE(pos, -1);
+    int end = content.indexOf("}", pos);
+    QString block = content.mid(pos, end - pos);
+    EXPECT_FALSE(block.contains("border:"));
+    EXPECT_TRUE(block.contains("background-color: #131524"));
 }
 
 TEST(UiStyleTest, styleStringTruncatedFormatSafety)

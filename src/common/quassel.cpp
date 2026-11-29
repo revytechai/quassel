@@ -356,7 +356,16 @@ void Quassel::setupCliParser()
             {"tls-key", tr("Specify the path to the SSL key."), tr("path"), "ssl-cert-path"},
             {"metrics-daemon", tr("Enable metrics API.")},
             {"metrics-port", tr("The port quasselcore will listen at for metrics requests. Only meaningful with --metrics-daemon."), tr("port"), "9558"},
-            {"metrics-listen", tr("The address(es) quasselcore will listen on for metrics requests. Same format as --listen."), tr("<address>[,...]"), "::1,127.0.0.1"}
+            {"metrics-listen", tr("The address(es) quasselcore will listen on for metrics requests. Same format as --listen."), tr("<address>[,...]"), "::1,127.0.0.1"},
+            {"mcp", tr("Enable MCP (Model Context Protocol) API server.")},
+            {"mcp-port", tr("The port quasselcore will listen at for MCP requests. Only meaningful with --mcp."), tr("port"), "4243"},
+            {"mcp-listen", tr("The address(es) quasselcore will listen on for MCP requests. Non-loopback addresses require TLS."), tr("<address>[,...]"), "::1,127.0.0.1"},
+            {"mcp-tls-cert", tr("Specify the path to the TLS certificate for the MCP server."), tr("path"), "configdir/quasselCert.pem"},
+            {"mcp-tls-key", tr("Specify the path to the TLS key for the MCP server."), tr("path"), "ssl-cert-path"},
+            {"mcp-stdio", tr("Run MCP (Model Context Protocol) server over standard input and output.")},
+            {"mcp-token-file", tr("Path to bearer token file for MCP server authentication."), tr("file")},
+            {"set-admin", tr("Grant administrator privileges to the specified user and exit."), tr("user")},
+            {"unset-admin", tr("Remove administrator privileges from the specified user and exit."), tr("user")}
         };
     }
 
