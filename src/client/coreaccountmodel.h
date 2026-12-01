@@ -23,6 +23,7 @@
 #include "client-export.h"
 
 #include <QAbstractListModel>
+#include <QHash>
 #include <QUuid>
 
 #include "coreaccount.h"
@@ -72,10 +73,13 @@ protected:
 
 private:
     int listIndex(AccountId);
+    void saveAccounts();
+    void migratePasswordToKeychain(const CoreAccount& acc);
 
     QList<CoreAccount> _accounts;
     QSet<AccountId> _removedAccounts;
     AccountId _internalAccount;
+    QHash<AccountId, QString> _pendingKeychainWrites;  // account -> password whose keychain write is in flight
 };
 
 // Inlines

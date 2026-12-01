@@ -71,7 +71,17 @@ public:
      */
     virtual void readPasswordReadOnly(const QString& service, const QString& account, QObject* context, ReadCallback callback) = 0;
 
-    virtual void writePassword(const QString& service, const QString& account, const QString& password) = 0;
+    /// Result of a write: true once the store has confirmed it persisted the item
+    using WriteCallback = std::function<void(bool ok)>;
+
+    /**
+     * Stores @a password for service/account.
+     *
+     * If @a callback is set it fires at most once, never synchronously, and never after @a context has been
+     * destroyed; @a context is then required.
+     */
+    virtual void writePassword(const QString& service, const QString& account, const QString& password, QObject* context = nullptr,
+                               WriteCallback callback = {}) = 0;
 
     /// The store in use, or nullptr if there is none. Not owned by the caller.
     static PasswordStore* instance();

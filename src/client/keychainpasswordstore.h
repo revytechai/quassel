@@ -33,7 +33,8 @@ public:
     bool isAvailable() const override;
     void readPassword(const QString& service, const QString& account, QObject* context, ReadCallback callback) override;
     void readPasswordReadOnly(const QString& service, const QString& account, QObject* context, ReadCallback callback) override;
-    void writePassword(const QString& service, const QString& account, const QString& password) override;
+    void writePassword(const QString& service, const QString& account, const QString& password, QObject* context = nullptr,
+                       WriteCallback callback = {}) override;
 
 private:
     void startRead(const QString& service, const QString& account, QObject* context, ReadCallback callback, bool readOnly);

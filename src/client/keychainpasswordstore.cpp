@@ -77,15 +77,21 @@ void KeychainPasswordStore::startRead(const QString& service, const QString& acc
     job->start();
 }
 
-void KeychainPasswordStore::writePassword(const QString& service, const QString& account, const QString& password)
+void KeychainPasswordStore::writePassword(const QString& service, const QString& account, const QString& password, QObject* context,
+                                          WriteCallback callback)
 {
     auto* job = new QKeychain::WritePasswordJob(service, this);
     job->setKey(account);
     job->setInsecureFallback(false);
     job->setTextData(password);
-    connect(job, &QKeychain::Job::finished, this, [service, account](QKeychain::Job* j) {
-        if (j->error() != QKeychain::NoError)
+    // With the context as receiver the callback is dropped if the context dies before the job finishes.
+    // The job deletes itself once finished.
+    connect(job, &QKeychain::Job::finished, callback ? context : this, [service, account, callback](QKeychain::Job* j) {
+        const bool ok = j->error() == QKeychain::NoError;
+        if (!ok)
             qWarning() << "Keychain write failed for service" << service << "account" << account << "error" << int(j->error());
+        if (callback)
+            callback(ok);
     });
     job->start();
 }

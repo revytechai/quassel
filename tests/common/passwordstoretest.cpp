@@ -18,6 +18,7 @@
  *   51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.         *
  ***************************************************************************/
 
+#include <algorithm>
 #include <memory>
 
 #include <QCoreApplication>
@@ -29,8 +30,11 @@
 #include <QStringList>
 #include <QTemporaryDir>
 
-#include "corepasswordresolver.h"
+#include "clientsettings.h"
 #include "coreaccount.h"
+#include "coreaccountmodel.h"
+#include "corepasswordresolver.h"
+#include "quassel.h"
 #include "integrationtestsupport.h"
 #include "passwordstore.h"
 #include "testglobal.h"
@@ -76,9 +80,14 @@ public:
         deliver(service, account, context, callback);
     }
 
-    void writePassword(const QString& service, const QString& account, const QString& password) override
+    void writePassword(const QString& service, const QString& account, const QString& password, QObject* context, WriteCallback callback) override
     {
         writes.append({service, account, password});
+        const bool ok = !failWrites;
+        if (ok)
+            items.insert(service + QLatin1Char('\n') + account, password);
+        if (callback && context)
+            QMetaObject::invokeMethod(context, [ok, callback]() { callback(ok); }, Qt::QueuedConnection);
     }
 
     void deliver(const QString& service, const QString& account, QObject* context, ReadCallback callback)
@@ -92,6 +101,7 @@ public:
     bool available{true};
     QStringList readOnlyServices;
     bool failReads{false};
+    bool failWrites{false};
     int reads{0};
     QList<Write> writes;
     QHash<QString, QString> items;
@@ -558,4 +568,128 @@ TEST_F(PasswordStoreTest, generationGuardHoldsAcrossTwoStepRead)
         EXPECT_EQ(done, 0);
         EXPECT_TRUE(account.password().isEmpty());
     }
+}
+
+// Moving a saved password into the keychain: the settings copy goes only after the write is confirmed
+
+namespace {
+
+QString storedPassword()
+{
+    return CoreAccountSettings().retrieveAccountData(AccountId(1)).value("Password").toString();
+}
+
+/// Account 1 as the settings hold it before the migration: a saved plaintext password, no keychain
+CoreAccount plaintextAccount()
+{
+    CoreAccount account = keychainAccount();
+    account.setUseKeychain(false);
+    account.setPassword(kSentinel);
+    return account;
+}
+
+}  // namespace
+
+class KeychainMigrationTest : public PasswordStoreTest
+{
+protected:
+    void SetUp() override
+    {
+        PasswordStoreTest::SetUp();
+        store.items.clear();
+        CoreAccountSettings().clearAccounts();
+    }
+
+    void TearDown() override
+    {
+        CoreAccountSettings().clearAccounts();
+        PasswordStoreTest::TearDown();
+    }
+
+    /// Saves the plaintext account, then the user ticks "Store in system keychain" and applies
+    void saveSettingsThenTickKeychain(CoreAccountModel& model)
+    {
+        model.createOrUpdateAccount(plaintextAccount());
+        model.save();
+        ASSERT_EQ(storedPassword(), kSentinel);
+        CoreAccount ticked = plaintextAccount();
+        ticked.setUseKeychain(true);
+        model.createOrUpdateAccount(ticked);
+        model.save();
+    }
+};
+
+TEST_F(KeychainMigrationTest, confirmedWriteStripsSettingsCopy)
+{
+    CoreAccountModel model;
+    saveSettingsThenTickKeychain(model);
+
+    // Not confirmed yet: the settings still hold the password
+    EXPECT_EQ(storedPassword(), kSentinel);
+    drain();
+
+    ASSERT_EQ(store.writes.size(), 1);
+    EXPECT_EQ(store.writes[0].service, "quassel-core:core.example.org:4242");
+    EXPECT_EQ(store.writes[0].account, "alice");
+    EXPECT_EQ(store.items.value(store.writes[0].service + QLatin1Char('\n') + "alice"), kSentinel);
+    EXPECT_TRUE(storedPassword().isEmpty());
+    EXPECT_TRUE(CoreAccountSettings().retrieveAccountData(AccountId(1)).value("UseKeychain").toBool());
+    EXPECT_TRUE(model.account(AccountId(1)).password().isEmpty());
+
+    model.save();  // an ordinary later save writes nothing more
+    drain();
+    EXPECT_EQ(store.writes.size(), 1);
+}
+
+TEST_F(KeychainMigrationTest, failedWriteKeepsPasswordInSettings)
+{
+    store.failWrites = true;
+    CoreAccountModel model;
+    saveSettingsThenTickKeychain(model);
+    drain();
+
+    ASSERT_EQ(store.writes.size(), 1);
+    const QVariantMap map = CoreAccountSettings().retrieveAccountData(AccountId(1));
+    EXPECT_EQ(map.value("Password").toString(), kSentinel) << "nothing may be lost";
+    EXPECT_FALSE(map.value("UseKeychain").toBool());
+    EXPECT_TRUE(map.value("StorePassword").toBool());
+    EXPECT_EQ(model.account(AccountId(1)).password(), kSentinel);
+    EXPECT_FALSE(model.account(AccountId(1)).useKeychain());
+    // The warning names service, account and error only
+    EXPECT_TRUE(std::any_of(s_messages.cbegin(), s_messages.cend(), [](const QString& m) { return m.contains("Keychain migration failed"); }));
+}
+
+TEST_F(KeychainMigrationTest, contextDyingBeforeCompletionChangesNothing)
+{
+    auto model = std::make_unique<CoreAccountModel>();
+    saveSettingsThenTickKeychain(*model);
+    model.reset();
+    drain();
+
+    EXPECT_EQ(store.writes.size(), 1);
+    EXPECT_EQ(storedPassword(), kSentinel);
+}
+
+TEST_F(KeychainMigrationTest, noUsableStoreNeverStripsWithoutKeychainCopy)
+{
+    store.available = false;
+    {
+        CoreAccountModel model;
+        saveSettingsThenTickKeychain(model);
+        drain();
+        EXPECT_TRUE(store.writes.isEmpty());
+        EXPECT_EQ(storedPassword(), kSentinel);
+        EXPECT_FALSE(CoreAccountSettings().retrieveAccountData(AccountId(1)).value("UseKeychain").toBool());
+    }
+
+    // No store at all (the build without QtKeychain)
+    PasswordStore::setInstance(nullptr);
+    if (PasswordStore::instance() == nullptr) {
+        CoreAccountSettings().clearAccounts();
+        CoreAccountModel model;
+        saveSettingsThenTickKeychain(model);
+        EXPECT_EQ(storedPassword(), kSentinel);
+        EXPECT_FALSE(CoreAccountSettings().retrieveAccountData(AccountId(1)).value("UseKeychain").toBool());
+    }
+    PasswordStore::setInstance(&store);
 }
