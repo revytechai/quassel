@@ -24,6 +24,7 @@
 #include "clientsettings.h"
 #include "coreaccountmodel.h"
 #include "icon.h"
+#include "passwordstore.h"
 #include "util.h"
 
 CoreAccountSettingsPage::CoreAccountSettingsPage(QWidget* parent)
@@ -238,6 +239,13 @@ CoreAccountEditDlg::CoreAccountEditDlg(const CoreAccount& acct, QWidget* parent)
     ui.password->setText(acct.password());
     ui.rememberPassword->setChecked(acct.storePassword());
 
+    // Only offered when a keychain is built in and available; an account already using it keeps showing the box
+    const bool keychainOffered = PasswordStore::instance() && PasswordStore::instance()->isAvailable();
+    ui.useKeychain->setVisible(keychainOffered || acct.useKeychain());
+    ui.useKeychain->setChecked(acct.useKeychain());
+    ui.useKeychain->setEnabled(ui.rememberPassword->isChecked());
+    connect(ui.rememberPassword, &QCheckBox::toggled, ui.useKeychain, &QWidget::setEnabled);
+
     ui.buttonGroupProxyType->setId(ui.radioButtonNoProxy, 0);
     ui.buttonGroupProxyType->setId(ui.radioButtonSystemProxy, 1);
     ui.buttonGroupProxyType->setId(ui.radioButtonManualProxy, 2);
@@ -286,6 +294,7 @@ CoreAccount CoreAccountEditDlg::account()
     _account.setUser(ui.user->text().trimmed());
     _account.setPassword(ui.password->text());
     _account.setStorePassword(ui.rememberPassword->isChecked());
+    _account.setUseKeychain(ui.useKeychain->isChecked());
 
     QNetworkProxy::ProxyType proxyType = QNetworkProxy::NoProxy;
     int checkedId = ui.buttonGroupProxyType->checkedId();

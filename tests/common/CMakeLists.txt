@@ -29,6 +29,12 @@ quassel_add_test(CoreAccountTest
         Quassel::Test::Util
 )
 
+quassel_add_test(PasswordStoreTest
+    LIBRARIES
+        Quassel::Client
+        Quassel::Test::Util
+)
+
 quassel_add_test(ToolBarActionProviderTest
     LIBRARIES
         Quassel::UiSupport

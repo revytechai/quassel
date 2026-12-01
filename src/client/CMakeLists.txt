@@ -23,11 +23,13 @@ target_sources(${TARGET} PRIVATE
     coreaccount.cpp
     coreaccountmodel.cpp
     coreconnection.cpp
+    corepasswordresolver.cpp
     execwrapper.cpp
     irclistmodel.cpp
     messagefilter.cpp
     messagemodel.cpp
     networkmodel.cpp
+    passwordstore.cpp
     selectionmodelsynchronizer.cpp
     transfermodel.cpp
     treemodel.cpp
@@ -44,6 +46,12 @@ target_link_libraries(${TARGET}
         ${QUASSEL_QT_WIDGETS_TARGET}  # QAbstractItemView in BufferModel
         Quassel::Common
 )
+
+if (Qt6Keychain_FOUND)
+    target_sources(${TARGET} PRIVATE keychainpasswordstore.cpp)
+    target_link_libraries(${TARGET} PRIVATE Qt6Keychain::Qt6Keychain)
+    set_property(SOURCE passwordstore.cpp APPEND PROPERTY COMPILE_DEFINITIONS HAVE_KEYCHAIN)
+endif()
 
 if (EMBED_DATA)
     set_property(SOURCE client.cpp APPEND PROPERTY COMPILE_DEFINITIONS EMBED_DATA)
