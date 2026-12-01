@@ -673,9 +673,9 @@ void Client::refreshLegacyCoreInfo()
 
 void Client::changePassword(const QString& oldPassword, const QString& newPassword)
 {
-    // The account keeps its current password until the core confirms the change, see corePasswordChanged()
     CoreAccount account = currentCoreAccount();
-    coreAccountModel()->stagePasswordChange(account.accountId(), newPassword);
+    account.setPassword(newPassword);
+    coreAccountModel()->createOrUpdateAccount(account);
     emit instance()->requestPasswordChange(nullptr, account.user(), oldPassword, newPassword);
 }
 
@@ -686,7 +686,8 @@ void Client::kickClient(int peerId)
 
 void Client::corePasswordChanged(PeerPtr, bool success)
 {
-    coreAccountModel()->finishPasswordChange(success);
+    if (success)
+        coreAccountModel()->save();
     emit passwordChanged(success);
 }
 

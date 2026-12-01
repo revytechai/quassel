@@ -20,8 +20,6 @@
 
 #include "keychainpasswordstore.h"
 
-#include <utility>
-
 #include <QDebug>
 
 #include <qt6keychain/keychain.h>
@@ -38,26 +36,15 @@ bool KeychainPasswordStore::isAvailable() const
 
 void KeychainPasswordStore::readPassword(const QString& service, const QString& account, QObject* context, ReadCallback callback)
 {
-    startRead(service, account, context, std::move(callback), false);
-}
-
-void KeychainPasswordStore::readPasswordReadOnly(const QString& service, const QString& account, QObject* context, ReadCallback callback)
-{
-    startRead(service, account, context, std::move(callback), true);
-}
-
-void KeychainPasswordStore::startRead(const QString& service, const QString& account, QObject* context, ReadCallback callback, bool readOnly)
-{
     auto* job = new QKeychain::ReadPasswordJob(service, this);
     job->setKey(account);
     job->setInsecureFallback(false);
 #if defined(Q_OS_MACOS) && defined(HAVE_QTKEYCHAIN_MACOS_PREF)
-    // The default preference migrates an item found only in the legacy keychain (writes it to the data protection
-    // keychain, deletes the original). An item we do not own must be left where it is.
-    if (readOnly)
-        job->setMacOSKeychainPreference(QKeychain::MacOSKeychainPreference::LegacyKeychain);
-#else
-    Q_UNUSED(readOnly)
+    // QtKeychain's default preference makes a read migrate an item found in the file-based keychain: it writes the
+    // item to the data protection keychain and deletes the original. We only ever read, so pin the file-based
+    // keychain, which is where the security tool and Keychain Access put an item (and the only one QtKeychain
+    // before 0.18 knows).
+    job->setMacOSKeychainPreference(QKeychain::MacOSKeychainPreference::LegacyKeychain);
 #endif
     // With the context as receiver the callback is dropped if the context dies before the job finishes.
     // The job deletes itself once finished.
@@ -73,26 +60,6 @@ void KeychainPasswordStore::startRead(const QString& service, const QString& acc
         }
         qWarning() << "Keychain read failed for service" << service << "account" << account << "error" << int(readJob->error());
         callback(ReadStatus::Failed, QString());
-    });
-    job->start();
-}
-
-void KeychainPasswordStore::writePassword(const QString& service, const QString& account, const QString& password, QObject* context,
-                                          WriteCallback callback)
-{
-    Q_ASSERT(!callback || context);
-    auto* job = new QKeychain::WritePasswordJob(service, this);
-    job->setKey(account);
-    job->setInsecureFallback(false);
-    job->setTextData(password);
-    // With the context as receiver the callback is dropped if the context dies before the job finishes.
-    // The job deletes itself once finished.
-    connect(job, &QKeychain::Job::finished, callback ? context : this, [service, account, callback](QKeychain::Job* j) {
-        const bool ok = j->error() == QKeychain::NoError;
-        if (!ok)
-            qWarning() << "Keychain write failed for service" << service << "account" << account << "error" << int(j->error());
-        if (callback)
-            callback(ok);
     });
     job->start();
 }

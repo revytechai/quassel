@@ -37,7 +37,7 @@ void CorePasswordResolver::setStoreOverride(PasswordStore* store)
 
 bool CorePasswordResolver::shouldQuery(const CoreAccount& account, const QString& previousError, bool transportSecure) const
 {
-    return store() && !_queried && previousError.isEmpty() && transportSecure && account.storePassword() && account.useKeychain()
+    return store() && !_queried && previousError.isEmpty() && transportSecure && account.useKeychain()
            && !account.user().isEmpty() && account.password().isEmpty() && !account.isInternal();
 }
 
@@ -65,8 +65,7 @@ void CorePasswordResolver::query(CoreAccount* account, QObject* context, std::fu
             done();  // an error is not a miss: no fallback, straight to the prompt
             return;
         }
-        // Miss: the user may already have an item under the bare host name (created outside Quassel).
-        // It is only ever read, never written, updated or deleted by us.
+        // Miss: the user may have filed the item under the bare host name
         QStringList services;
         const QString host = account->hostName();
         if (!host.isEmpty()) {
@@ -86,13 +85,13 @@ void CorePasswordResolver::queryFallback(CoreAccount* account, QObject* context,
         return;
     }
     const QString service = services.takeFirst();
-    s->readPasswordReadOnly(service, account->user(), context,
+    s->readPassword(service, account->user(), context,
                             [this, account, context, generation, services, done = std::move(done)](PasswordStore::ReadStatus status, const QString& password) mutable {
         if (generation != _generation)
             return;
         if (status == PasswordStore::ReadStatus::Found) {
             account->setPassword(password);
-            _fromKeychain = true;  // keychain-sourced: loginSucceeded() must not copy it into our own item
+            _fromKeychain = true;
             done();
             return;
         }
@@ -122,12 +121,11 @@ void CorePasswordResolver::loginFailed(CoreAccount* account)
     }
 }
 
-CoreAccount CorePasswordResolver::loginSucceeded(const CoreAccount& account)
+CoreAccount CorePasswordResolver::loginSucceeded(const CoreAccount& account) const
 {
-    // Only a password that was read from the keychain may be dropped here: the keychain already holds it.
-    // A typed or settings-sourced one stays in the account; CoreAccountModel::save() moves it into the keychain
-    // and drops it only once the write is confirmed.
-    if (!(_fromKeychain && account.storePassword() && account.useKeychain()))
+    // A password read from the keychain stays in the keychain: the copy that gets saved does not carry it.
+    // The account had no password when the keychain was asked (see shouldQuery()), so nothing stored is dropped.
+    if (!_fromKeychain)
         return account;
 
     CoreAccount stripped = account;

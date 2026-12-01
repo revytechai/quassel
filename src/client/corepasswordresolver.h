@@ -33,21 +33,23 @@
 class PasswordStore;
 
 /**
- * Decides when to read a core account password from the password store, applies it, and keeps track of
+ * Decides when to look a core account password up in the password store, applies it, and keeps track of
  * whether the password in use came from there.
+ *
+ * The store is a read-only source: nothing here ever writes to it, and a password that came from it is never
+ * handed on to be saved in the settings.
  *
  * One resolver belongs to one connection attempt. It never blocks and never runs an event loop.
  */
 class CLIENT_EXPORT CorePasswordResolver
 {
 public:
-    /// True if the keychain should be consulted before prompting for credentials
+    /// True if the keychain should be consulted before prompting: the account asks for it and has no password
     bool shouldQuery(const CoreAccount& account, const QString& previousError, bool transportSecure) const;
 
     /**
-     * Reads "quassel-core:<host>:<port>". Only on a plain miss (not on an error) it then reads, read-only, an item
-     * the user already has under the bare host name as stored in the account, then its lowercased form if that
-     * differs. A password found that way is keychain-sourced and is never copied into our own item.
+     * Reads "quassel-core:<host>:<port>". Only on a plain miss (not on an error) it then reads the item under the
+     * bare host name as stored in the account, then under its lowercased form if that differs.
      * Calls @a done (once) when the result has been applied.
      * @a done is not called if cancel() was called meanwhile or @a context was destroyed.
      */
@@ -63,11 +65,11 @@ public:
     void loginFailed(CoreAccount* account);
 
     /**
-     * The core confirmed the login. Returns a copy without the password if (and only if) that password was read
-     * from the keychain; any other account is returned unchanged. Never writes to the store: a typed password is
-     * moved into the keychain by CoreAccountModel::save(), which drops it only after the write is confirmed.
+     * The core confirmed the login. Returns the account to hand on for saving: a copy without the password if
+     * (and only if) that password was read from the keychain, so that it can never end up in the settings; any
+     * other account is returned unchanged.
      */
-    CoreAccount loginSucceeded(const CoreAccount& account);
+    CoreAccount loginSucceeded(const CoreAccount& account) const;
 
     /// Uses @a store (possibly nullptr, meaning "no store") instead of PasswordStore::instance(); for tests
     void setStoreOverride(PasswordStore* store);

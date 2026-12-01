@@ -121,7 +121,10 @@
       <item row="5" column="1" colspan="3">
        <widget class="QCheckBox" name="useKeychain">
         <property name="text">
-         <string>Store in system keychain</string>
+         <string>Look up password in system keychain</string>
+        </property>
+        <property name="toolTip">
+         <string>If no password is stored for this account, look it up in the system keychain before asking for it. Quassel never writes to the keychain.</string>
         </property>
        </widget>
       </item>

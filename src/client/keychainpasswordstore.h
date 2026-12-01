@@ -22,7 +22,7 @@
 
 #include "passwordstore.h"
 
-/// PasswordStore backed by the system keychain through QtKeychain
+/// PasswordStore that reads from the system keychain through QtKeychain. It never writes to it.
 class KeychainPasswordStore : public PasswordStore
 {
     Q_OBJECT
@@ -32,10 +32,4 @@ public:
 
     bool isAvailable() const override;
     void readPassword(const QString& service, const QString& account, QObject* context, ReadCallback callback) override;
-    void readPasswordReadOnly(const QString& service, const QString& account, QObject* context, ReadCallback callback) override;
-    void writePassword(const QString& service, const QString& account, const QString& password, QObject* context = nullptr,
-                       WriteCallback callback = {}) override;
-
-private:
-    void startRead(const QString& service, const QString& account, QObject* context, ReadCallback callback, bool readOnly);
 };

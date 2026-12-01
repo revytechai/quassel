@@ -20,10 +20,7 @@
 
 #include "coreaccountmodel.h"
 
-#include <QDebug>
-
 #include "clientsettings.h"
-#include "passwordstore.h"
 #include "quassel.h"
 
 CoreAccountModel::CoreAccountModel(QObject* parent)
@@ -74,131 +71,15 @@ void CoreAccountModel::load()
 
 void CoreAccountModel::save()
 {
-    // The one rule for keychain accounts: a password leaves the settings only after the keychain has confirmed a
-    // write of that exact value for that exact item (or if it came from the keychain in the first place, in which
-    // case it never reaches this model). An account that asks for the keychain but still carries a password (a
-    // saved plaintext one, one typed at the login prompt or in the edit dialog, a changed one) therefore keeps it in
-    // the settings while the write is in flight. Without a usable store, or if the write fails, the account falls
-    // back to Remember-in-settings.
-    PasswordStore* store = PasswordStore::instance();
-    for (int i = 0; i < _accounts.count(); ++i) {
-        CoreAccount& acc = _accounts[i];
-        if (acc.isInternal() || !acc.storePassword() || !acc.useKeychain() || acc.password().isEmpty())
-            continue;
-        if (!store || !store->isAvailable() || acc.user().isEmpty()) {
-            const CoreAccount before = acc;
-            acc.setUseKeychain(false);
-            emit dataChanged(index(i, 0), index(i, 0));
-            emit passwordStorageSettled(before, acc);
-        }
-        else if (!_pendingKeychainWrites.contains(acc.accountId())) {
-            // One write per account at a time; its callback runs save() again and picks up anything edited meanwhile
-            startKeychainWrite(acc);
-        }
-    }
-    saveAccounts();
-}
-
-void CoreAccountModel::startKeychainWrite(const CoreAccount& acc)
-{
-    const AccountId id = acc.accountId();
-    const PendingKeychainWrite write{++_keychainWriteSerial, PasswordStore::serviceName(acc), acc.user(), acc.password()};
-    _pendingKeychainWrites.insert(id, write);
-    PasswordStore::instance()->writePassword(write.service, write.user, write.password, this, [this, id, serial = write.serial](bool ok) {
-        keychainWriteFinished(id, serial, ok);
-    });
-}
-
-void CoreAccountModel::keychainWriteFinished(AccountId id, quint64 serial, bool ok)
-{
-    auto it = _pendingKeychainWrites.find(id);
-    if (it == _pendingKeychainWrites.end() || it->serial != serial)
-        return;  // the account was removed meanwhile
-    const PendingKeychainWrite write = *it;
-    _pendingKeychainWrites.erase(it);
-
-    if (!ok)
-        qWarning() << "Keychain migration failed for service" << write.service << "account" << write.user
-                   << "- keeping the password in the settings";
-
-    const int idx = findAccountIdx(id);
-    if (idx < 0)
-        return;
-    CoreAccount& acc = _accounts[idx];
-    if (acc.storePassword() && acc.useKeychain()) {
-        const CoreAccount before = acc;
-        const bool sameItem = PasswordStore::serviceName(acc) == write.service && acc.user() == write.user;
-        if (ok) {
-            // Confirmed. Drop the password only if it is the value, and the item, that was written.
-            if (sameItem && acc.password() == write.password)
-                acc.setPassword(QString());
-        }
-        else if (acc.password().isEmpty()) {
-            // The account was replaced by a copy without the password while the write was in flight
-            acc.setPassword(write.password);
-            acc.setUseKeychain(false);
-        }
-        else if (sameItem && acc.password() == write.password) {
-            acc.setUseKeychain(false);
-        }
-        if (acc != before) {
-            emit dataChanged(index(idx, 0), index(idx, 0));
-            emit passwordStorageSettled(before, acc);
-        }
-    }
-    // Persists the outcome. If host, user or password were edited meanwhile, this starts the write for them.
-    save();
-}
-
-void CoreAccountModel::saveAccounts()
-{
     CoreAccountSettings s;
     for (AccountId id : _removedAccounts) {
         s.removeAccount(id);
-        _pendingKeychainWrites.remove(id);
     }
     _removedAccounts.clear();
     for (const CoreAccount& acc : accounts()) {
         QVariantMap map = acc.toVariantMap(false);  // TODO Hook into kwallet/password saving stuff
-        if (acc.storePassword() && acc.useKeychain()) {
-            // Not confirmed by the keychain yet: the settings keep the password. That also holds if the account
-            // was meanwhile replaced by a copy without it (e.g. the result of a login with a keychain password).
-            if (!acc.password().isEmpty())
-                map["Password"] = acc.password();
-            else if (_pendingKeychainWrites.contains(acc.accountId()))
-                map["Password"] = _pendingKeychainWrites.value(acc.accountId()).password;
-        }
         s.storeAccountData(acc.accountId(), map);
     }
-}
-
-void CoreAccountModel::adoptSettledAccount(const CoreAccount& before, const CoreAccount& after)
-{
-    // Only an untouched copy follows; one the user has edited since keeps its edits
-    const int idx = findAccountIdx(before.accountId());
-    if (idx >= 0 && _accounts[idx] == before)
-        createOrUpdateAccount(after);
-}
-
-void CoreAccountModel::stagePasswordChange(AccountId id, const QString& newPassword)
-{
-    _stagedPasswordAccount = id;
-    _stagedPassword = newPassword;
-}
-
-void CoreAccountModel::finishPasswordChange(bool success)
-{
-    const AccountId id = _stagedPasswordAccount;
-    const QString newPassword = _stagedPassword;
-    _stagedPasswordAccount = AccountId();
-    _stagedPassword.clear();
-
-    const int idx = findAccountIdx(id);
-    if (!success || idx < 0)
-        return;  // rejected by the core: the account keeps the password that still works
-    _accounts[idx].setPassword(newPassword);
-    emit dataChanged(index(idx, 0), index(idx, 0));
-    save();
 }
 
 void CoreAccountModel::clear()

@@ -113,8 +113,7 @@ QVariantMap CoreAccount::toVariantMap(bool forcePassword) const
     v["Uuid"] = uuid().toString();
     v["Internal"] = isInternal();
     v["User"] = user();
-    // In keychain mode the password lives in the system keychain, never in the settings
-    if ((_storePassword && !_useKeychain) || forcePassword)
+    if (_storePassword || forcePassword)
         v["Password"] = password();
     else
         v["Password"] = QString();
@@ -148,7 +147,7 @@ void CoreAccount::fromVariantMap(const QVariantMap& v)
     setProxyHostName(v.value("ProxyHostName").toString());
     setProxyPort(v.value("ProxyPort").toUInt());
 
-    _storePassword = !password().isEmpty() || (_useKeychain && v.value("StorePassword").toBool());
+    _storePassword = !password().isEmpty();
 }
 
 bool CoreAccount::operator==(const CoreAccount& other) const

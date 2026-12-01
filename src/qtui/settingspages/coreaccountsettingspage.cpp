@@ -49,11 +49,6 @@ CoreAccountSettingsPage::CoreAccountSettingsPage(QWidget* parent)
 
     connect(ui.accountView->selectionModel(), &QItemSelectionModel::selectionChanged, this, &CoreAccountSettingsPage::setWidgetStates);
     connect(ui.autoConnectAccount, selectOverload<int>(&QComboBox::currentIndexChanged), this, &CoreAccountSettingsPage::widgetHasChanged);
-
-    // Once the keychain has confirmed (or refused) a password, the saved account changes after save() has returned.
-    // The editable copy follows, so the page does not stay dirty and a later Apply does not write the password again.
-    connect(Client::coreAccountModel(), &CoreAccountModel::passwordStorageSettled, model(), &CoreAccountModel::adoptSettledAccount);
-    connect(Client::coreAccountModel(), &CoreAccountModel::passwordStorageSettled, this, &CoreAccountSettingsPage::widgetHasChanged, Qt::QueuedConnection);
     setWidgetStates();
 }
 
@@ -244,12 +239,11 @@ CoreAccountEditDlg::CoreAccountEditDlg(const CoreAccount& acct, QWidget* parent)
     ui.password->setText(acct.password());
     ui.rememberPassword->setChecked(acct.storePassword());
 
-    // Only offered when a keychain is built in and available; an account already using it keeps showing the box
+    // The keychain is only read, and only for an account without a stored password. Only offered when a keychain is
+    // built in and available; an account already using it keeps showing the box.
     const bool keychainOffered = PasswordStore::instance() && PasswordStore::instance()->isAvailable();
     ui.useKeychain->setVisible(keychainOffered || acct.useKeychain());
     ui.useKeychain->setChecked(acct.useKeychain());
-    ui.useKeychain->setEnabled(ui.rememberPassword->isChecked());
-    connect(ui.rememberPassword, &QCheckBox::toggled, ui.useKeychain, &QWidget::setEnabled);
 
     ui.buttonGroupProxyType->setId(ui.radioButtonNoProxy, 0);
     ui.buttonGroupProxyType->setId(ui.radioButtonSystemProxy, 1);

@@ -115,8 +115,8 @@ option(FATAL_WARNINGS "Make compile warnings fatal (most useful for CI builds)" 
 ####################################################################
 option(WITH_LDAP "Enable LDAP authentication support if present on system" ON)
 
-# Store core account passwords in the system keychain (client only; requires QtKeychain)
-option(WITH_KEYCHAIN "Store core account passwords in the system keychain (requires QtKeychain)" ON)
+# Look up core account passwords in the system keychain (client only, read-only; requires QtKeychain)
+option(WITH_KEYCHAIN "Look up core account passwords in the system keychain (requires QtKeychain)" ON)
 
 # Setup CMake
 #####################################################################

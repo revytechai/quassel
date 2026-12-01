@@ -196,7 +196,7 @@ if (BUILD_GUI AND WITH_KEYCHAIN)
     set_package_properties(Qt6Keychain PROPERTIES TYPE OPTIONAL
         URL "https://github.com/frankosterfeld/qtkeychain"
         DESCRIPTION "Platform-independent Qt API for storing passwords securely"
-        PURPOSE "Enables storing core account passwords in the system keychain"
+        PURPOSE "Enables looking up core account passwords in the system keychain"
     )
 endif()
 

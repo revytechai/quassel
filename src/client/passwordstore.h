@@ -30,7 +30,10 @@
 class CoreAccount;
 
 /**
- * Abstract access to a secret store that holds core account passwords.
+ * Abstract, read-only access to a secret store that holds core account passwords.
+ *
+ * Quassel looks passwords up here; it never stores them. There is deliberately no way to write through this
+ * interface.
  *
  * The default implementation (KeychainPasswordStore) talks to the system keychain through QtKeychain and only
  * exists when Quassel is built with it; without it, instance() returns nullptr and behavior is exactly the
@@ -59,29 +62,12 @@ public:
     /**
      * Looks up the password stored for service/account.
      *
+     * A store only ever reads: an implementation must never create, modify, migrate or delete an item. The items
+     * belong to the user, who puts them into the keychain with the tools of the system.
+     *
      * The callback fires at most once, never synchronously, and never after @a context has been destroyed.
      */
     virtual void readPassword(const QString& service, const QString& account, QObject* context, ReadCallback callback) = 0;
-
-    /**
-     * Like readPassword(), for an item that belongs to the user and not to Quassel (e.g. one created by another
-     * tool). It must never modify, migrate or delete the item. On macOS this reads the legacy keychain only,
-     * because QtKeychain's default read migrates a legacy item into the data protection keychain and deletes the
-     * original.
-     */
-    virtual void readPasswordReadOnly(const QString& service, const QString& account, QObject* context, ReadCallback callback) = 0;
-
-    /// Result of a write: true once the store has confirmed it persisted the item
-    using WriteCallback = std::function<void(bool ok)>;
-
-    /**
-     * Stores @a password for service/account.
-     *
-     * If @a callback is set it fires at most once, never synchronously, and never after @a context has been
-     * destroyed; @a context is then required.
-     */
-    virtual void writePassword(const QString& service, const QString& account, const QString& password, QObject* context = nullptr,
-                               WriteCallback callback = {}) = 0;
 
     /// The store in use, or nullptr if there is none. Not owned by the caller.
     static PasswordStore* instance();
