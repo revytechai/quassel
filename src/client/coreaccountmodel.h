@@ -59,6 +59,15 @@ public:
 
     void update(const CoreAccountModel* other);
 
+    /**
+     * Remembers the password the core has been asked to change this account to. Nothing changes until
+     * finishPasswordChange() reports that the core accepted it.
+     */
+    void stagePasswordChange(AccountId id, const QString& newPassword);
+
+    /// Applies (and saves) the staged password if the core accepted the change; forgets it otherwise
+    void finishPasswordChange(bool success);
+
     bool operator==(const CoreAccountModel& other) const;
     bool operator!=(const CoreAccountModel& other) const;
 
@@ -67,6 +76,19 @@ public slots:
     void load();
     void clear();
 
+    /**
+     * Follows a passwordStorageSettled() of another model: if this model's copy of the account is still identical
+     * to @a before, it becomes @a after. For a model that is an editable copy of the one being saved.
+     */
+    void adoptSettledAccount(const CoreAccount& before, const CoreAccount& after);
+
+signals:
+    /**
+     * save() or a finished keychain write changed how an account's password is stored: the password was dropped
+     * after the keychain confirmed holding it, or the account fell back to keeping it in the settings.
+     */
+    void passwordStorageSettled(const CoreAccount& before, const CoreAccount& after);
+
 protected:
     void insertAccount(const CoreAccount&);
     int findAccountIdx(AccountId) const;
@@ -74,12 +96,24 @@ protected:
 private:
     int listIndex(AccountId);
     void saveAccounts();
-    void migratePasswordToKeychain(const CoreAccount& acc);
+    void startKeychainWrite(const CoreAccount& acc);
+    void keychainWriteFinished(AccountId id, quint64 serial, bool ok);
+
+    struct PendingKeychainWrite
+    {
+        quint64 serial;
+        QString service;
+        QString user;
+        QString password;
+    };
 
     QList<CoreAccount> _accounts;
     QSet<AccountId> _removedAccounts;
     AccountId _internalAccount;
-    QHash<AccountId, QString> _pendingKeychainWrites;  // account -> password whose keychain write is in flight
+    QHash<AccountId, PendingKeychainWrite> _pendingKeychainWrites;  // the one write in flight per account
+    quint64 _keychainWriteSerial{0};
+    AccountId _stagedPasswordAccount;
+    QString _stagedPassword;
 };
 
 // Inlines

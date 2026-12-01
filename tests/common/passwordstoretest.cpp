@@ -19,6 +19,7 @@
  ***************************************************************************/
 
 #include <algorithm>
+#include <functional>
 #include <memory>
 
 #include <QCoreApplication>
@@ -26,6 +27,7 @@
 #include <QFile>
 #include <QHash>
 #include <QMetaObject>
+#include <QPointer>
 #include <QSettings>
 #include <QStringList>
 #include <QTemporaryDir>
@@ -86,8 +88,26 @@ public:
         const bool ok = !failWrites;
         if (ok)
             items.insert(service + QLatin1Char('\n') + account, password);
-        if (callback && context)
-            QMetaObject::invokeMethod(context, [ok, callback]() { callback(ok); }, Qt::QueuedConnection);
+        if (!(callback && context))
+            return;
+        if (holdWrites) {
+            // Kept until the test releases it, so that it can act while the write is in flight
+            QPointer<QObject> guard(context);
+            held.append([guard, callback](bool result) {
+                if (guard)
+                    callback(result);
+            });
+            return;
+        }
+        QMetaObject::invokeMethod(context, [ok, callback]() { callback(ok); }, Qt::QueuedConnection);
+    }
+
+    /// Completes the oldest held write
+    void release(bool ok)
+    {
+        ASSERT_FALSE(held.isEmpty());
+        auto finish = held.takeFirst();
+        finish(ok);
     }
 
     void deliver(const QString& service, const QString& account, QObject* context, ReadCallback callback)
@@ -102,6 +122,8 @@ public:
     QStringList readOnlyServices;
     bool failReads{false};
     bool failWrites{false};
+    bool holdWrites{false};
+    QList<std::function<void(bool)>> held;
     int reads{0};
     QList<Write> writes;
     QHash<QString, QString> items;
@@ -327,9 +349,9 @@ TEST_F(PasswordStoreTest, loginFailedKeepsTypedPassword)
     EXPECT_EQ(account.password(), "typed");
 }
 
-TEST_F(PasswordStoreTest, loginSucceededWritesTypedPasswordOnly)
+TEST_F(PasswordStoreTest, loginSucceededStripsOnlyKeychainSourcedPassword)
 {
-    // Typed password: one write, exact key, stripped copy
+    // Typed password: nothing is written here and nothing is stripped; CoreAccountModel::save() does the move
     {
         CoreAccount account = keychainAccount();
         account.setPassword(kSentinel);
@@ -338,18 +360,25 @@ TEST_F(PasswordStoreTest, loginSucceededWritesTypedPasswordOnly)
         resolver.passwordEntered();
 
         CoreAccount result = resolver.loginSucceeded(account);
-        ASSERT_EQ(store.writes.size(), 1);
-        EXPECT_EQ(store.writes[0].service, "quassel-core:core.example.org:4242");
-        EXPECT_EQ(store.writes[0].account, "alice");
-        EXPECT_EQ(store.writes[0].password, kSentinel);
-        EXPECT_TRUE(result.password().isEmpty());
+        EXPECT_TRUE(store.writes.isEmpty());
+        EXPECT_EQ(result.password(), kSentinel);
         EXPECT_TRUE(result.useKeychain());
-        EXPECT_EQ(account.password(), kSentinel) << "the input must not be modified";
     }
 
-    // Keychain-sourced password: no write
+    // Settings-sourced password of a keychain account (e.g. a restart in the middle of a migration): the same
     {
-        store.writes.clear();
+        CoreAccount account = keychainAccount();
+        account.setPassword(kSentinel);
+        CorePasswordResolver resolver;
+        resolver.setStoreOverride(&store);
+
+        CoreAccount result = resolver.loginSucceeded(account);
+        EXPECT_TRUE(store.writes.isEmpty());
+        EXPECT_EQ(result.password(), kSentinel);
+    }
+
+    // Keychain-sourced password: stripped, no write
+    {
         CoreAccount account = keychainAccount();
         CorePasswordResolver resolver;
         resolver.setStoreOverride(&store);
@@ -361,11 +390,28 @@ TEST_F(PasswordStoreTest, loginSucceededWritesTypedPasswordOnly)
         CoreAccount result = resolver.loginSucceeded(account);
         EXPECT_TRUE(store.writes.isEmpty());
         EXPECT_TRUE(result.password().isEmpty());
+        EXPECT_EQ(account.password(), kSentinel) << "the input must not be modified";
+    }
+
+    // Keychain-sourced, then replaced by a typed one after a failed login: kept
+    {
+        CoreAccount account = keychainAccount();
+        CorePasswordResolver resolver;
+        resolver.setStoreOverride(&store);
+        QObject context;
+        resolver.query(&account, &context, []() {});
+        drain();
+        resolver.loginFailed(&account);
+        account.setPassword("typed");
+        resolver.passwordEntered();
+
+        CoreAccount result = resolver.loginSucceeded(account);
+        EXPECT_TRUE(store.writes.isEmpty());
+        EXPECT_EQ(result.password(), "typed");
     }
 
     // Settings account: no write, password kept
     {
-        store.writes.clear();
         CoreAccount account = keychainAccount();
         account.setUseKeychain(false);
         account.setPassword(kSentinel);
@@ -692,4 +738,443 @@ TEST_F(KeychainMigrationTest, noUsableStoreNeverStripsWithoutKeychainCopy)
         EXPECT_FALSE(CoreAccountSettings().retrieveAccountData(AccountId(1)).value("UseKeychain").toBool());
     }
     PasswordStore::setInstance(&store);
+}
+
+// A login must never cost a password: only CoreAccountModel::save() drops one, and only after confirmation
+
+namespace {
+
+QVariantMap storedAccount()
+{
+    return CoreAccountSettings().retrieveAccountData(AccountId(1));
+}
+
+/// Account 1 in keychain mode, still carrying a password the keychain does not hold yet
+CoreAccount unconfirmedAccount(const QString& password = kSentinel)
+{
+    CoreAccount account = keychainAccount();
+    account.setPassword(password);
+    return account;
+}
+
+/// What CoreConnection::onLoginSuccessful() does with the account the auth handler hands over
+void loginSucceeded(CoreAccountModel& model, CorePasswordResolver& resolver, const CoreAccount& account)
+{
+    model.createOrUpdateAccount(resolver.loginSucceeded(account));
+    model.save();
+}
+
+}  // namespace
+
+TEST_F(KeychainMigrationTest, typedPasswordLoginIsMigratedBySaveWithConfirmation)
+{
+    store.holdWrites = true;
+    CoreAccountModel model;
+    CorePasswordResolver resolver;
+    resolver.passwordEntered();
+    loginSucceeded(model, resolver, unconfirmedAccount());
+
+    ASSERT_EQ(store.writes.size(), 1) << "exactly one write, the confirmed one from save()";
+    EXPECT_EQ(store.writes[0].service, "quassel-core:core.example.org:4242");
+    EXPECT_EQ(store.writes[0].account, "alice");
+    EXPECT_EQ(store.writes[0].password, kSentinel);
+    EXPECT_EQ(storedPassword(), kSentinel) << "not confirmed yet";
+    EXPECT_EQ(model.account(AccountId(1)).password(), kSentinel);
+
+    store.release(true);
+    EXPECT_TRUE(storedPassword().isEmpty());
+    EXPECT_TRUE(storedAccount().value("UseKeychain").toBool());
+    EXPECT_TRUE(model.account(AccountId(1)).password().isEmpty());
+    EXPECT_EQ(store.writes.size(), 1);
+}
+
+TEST_F(KeychainMigrationTest, loginThenSaveWithFailingWritesKeepsPassword)
+{
+    store.failWrites = true;
+    CoreAccountModel model;
+    CorePasswordResolver resolver;
+    resolver.passwordEntered();
+    loginSucceeded(model, resolver, unconfirmedAccount());
+    EXPECT_EQ(storedPassword(), kSentinel);
+    drain();
+
+    EXPECT_EQ(store.writes.size(), 1);
+    EXPECT_EQ(storedPassword(), kSentinel) << "nothing may be lost";
+    EXPECT_FALSE(storedAccount().value("UseKeychain").toBool());
+    EXPECT_TRUE(storedAccount().value("StorePassword").toBool());
+    EXPECT_EQ(model.account(AccountId(1)).password(), kSentinel);
+}
+
+TEST_F(KeychainMigrationTest, restartMidMigrationLoginKeepsPasswordUntilConfirmed)
+{
+    // What a quit in the middle of a migration leaves behind: keychain mode, password still in the settings
+    CoreAccountSettings().storeAccountData(AccountId(1), unconfirmedAccount().toVariantMap(true));
+
+    store.holdWrites = true;
+    CoreAccountModel model;
+    model.load();
+    const CoreAccount loaded = model.account(AccountId(1));
+    ASSERT_EQ(loaded.password(), kSentinel);
+    ASSERT_TRUE(loaded.useKeychain());
+
+    CorePasswordResolver resolver;
+    ASSERT_FALSE(resolver.shouldQuery(loaded, QString(), true)) << "the settings password is used, the keychain is not read";
+    loginSucceeded(model, resolver, loaded);
+    EXPECT_EQ(storedPassword(), kSentinel);
+
+    store.release(false);
+    EXPECT_EQ(storedPassword(), kSentinel);
+    EXPECT_FALSE(storedAccount().value("UseKeychain").toBool());
+}
+
+TEST_F(KeychainMigrationTest, noStoreLoginAndSaveNeverStrip)
+{
+    CoreAccountSettings().storeAccountData(AccountId(1), unconfirmedAccount().toVariantMap(true));
+
+    // A store that cannot be used...
+    store.available = false;
+    {
+        CoreAccountModel model;
+        model.load();
+        CorePasswordResolver resolver;
+        resolver.setStoreOverride(nullptr);
+        loginSucceeded(model, resolver, model.account(AccountId(1)));
+        drain();
+        EXPECT_TRUE(store.writes.isEmpty());
+        EXPECT_EQ(storedPassword(), kSentinel);
+        EXPECT_FALSE(storedAccount().value("UseKeychain").toBool());
+        EXPECT_TRUE(storedAccount().value("StorePassword").toBool());
+    }
+
+    // ...and no store at all (the build without QtKeychain)
+    PasswordStore::setInstance(nullptr);
+    if (PasswordStore::instance() == nullptr) {
+        CoreAccountSettings().storeAccountData(AccountId(1), unconfirmedAccount().toVariantMap(true));
+        CoreAccountModel model;
+        model.load();
+        CorePasswordResolver resolver;
+        ASSERT_FALSE(resolver.shouldQuery(model.account(AccountId(1)), QString(), true));
+        loginSucceeded(model, resolver, model.account(AccountId(1)));
+        drain();
+        EXPECT_EQ(storedPassword(), kSentinel);
+        EXPECT_FALSE(storedAccount().value("UseKeychain").toBool());
+        EXPECT_EQ(model.account(AccountId(1)).password(), kSentinel);
+    }
+    PasswordStore::setInstance(&store);
+}
+
+TEST_F(KeychainMigrationTest, keychainSourcedLoginDuringPendingWriteDoesNotLosePassword)
+{
+    for (bool ok : {false, true}) {
+        store.writes.clear();
+        CoreAccountSettings().clearAccounts();
+        store.holdWrites = true;
+        CoreAccountModel model;
+        model.createOrUpdateAccount(unconfirmedAccount());
+        model.save();
+        ASSERT_EQ(store.held.size(), 1);
+
+        // A connection that got its password from the keychain reports success: its copy has no password
+        model.createOrUpdateAccount(keychainAccount());
+        model.save();
+        EXPECT_EQ(storedPassword(), kSentinel) << "the write is still unconfirmed";
+        EXPECT_EQ(store.writes.size(), 1);
+
+        store.release(ok);
+        if (ok) {
+            EXPECT_TRUE(storedPassword().isEmpty());
+            EXPECT_TRUE(storedAccount().value("UseKeychain").toBool());
+        }
+        else {
+            EXPECT_EQ(storedPassword(), kSentinel);
+            EXPECT_FALSE(storedAccount().value("UseKeychain").toBool());
+            EXPECT_EQ(model.account(AccountId(1)).password(), kSentinel);
+        }
+        EXPECT_TRUE(store.held.isEmpty());
+    }
+}
+
+TEST_F(KeychainMigrationTest, savingTwiceWritesOnce)
+{
+    store.holdWrites = true;
+    CoreAccountModel model;
+    model.createOrUpdateAccount(unconfirmedAccount());
+    model.save();
+    model.save();
+    EXPECT_EQ(store.writes.size(), 1);
+    EXPECT_EQ(storedPassword(), kSentinel);
+
+    store.release(true);
+    model.save();
+    EXPECT_EQ(store.writes.size(), 1);
+    EXPECT_TRUE(store.held.isEmpty());
+    EXPECT_TRUE(storedPassword().isEmpty());
+}
+
+TEST_F(KeychainMigrationTest, passwordEditedDuringPendingWriteIsWrittenAfterIt)
+{
+    store.holdWrites = true;
+    CoreAccountModel model;
+    model.createOrUpdateAccount(unconfirmedAccount("first"));
+    model.save();
+
+    model.createOrUpdateAccount(unconfirmedAccount("second"));
+    model.save();
+    EXPECT_EQ(store.writes.size(), 1) << "one write per account at a time";
+    EXPECT_EQ(storedPassword(), "second");
+
+    store.release(true);  // "first" is confirmed, but that is no longer the account's password
+    EXPECT_EQ(storedPassword(), "second");
+    ASSERT_EQ(store.writes.size(), 2);
+    EXPECT_EQ(store.writes[1].password, "second");
+
+    store.release(true);
+    EXPECT_TRUE(storedPassword().isEmpty());
+    EXPECT_EQ(store.items.value(store.writes[1].service + QLatin1Char('\n') + "alice"), "second") << "the last write wins";
+    EXPECT_TRUE(store.held.isEmpty());
+}
+
+TEST_F(KeychainMigrationTest, failedWriteOfSupersededPasswordDoesNotFallBack)
+{
+    store.holdWrites = true;
+    CoreAccountModel model;
+    model.createOrUpdateAccount(unconfirmedAccount("first"));
+    model.save();
+    model.createOrUpdateAccount(unconfirmedAccount("second"));
+    model.save();
+
+    store.release(false);
+    EXPECT_EQ(storedPassword(), "second");
+    EXPECT_TRUE(storedAccount().value("UseKeychain").toBool()) << "the current password gets its own attempt";
+    ASSERT_EQ(store.writes.size(), 2);
+
+    store.release(false);
+    EXPECT_EQ(storedPassword(), "second");
+    EXPECT_FALSE(storedAccount().value("UseKeychain").toBool());
+}
+
+TEST_F(KeychainMigrationTest, hostEditedDuringPendingWriteIsNotStrippedByTheOldItem)
+{
+    store.holdWrites = true;
+    CoreAccountModel model;
+    model.createOrUpdateAccount(unconfirmedAccount());
+    model.save();
+
+    CoreAccount moved = unconfirmedAccount();
+    moved.setHostName("other.example.org");
+    model.createOrUpdateAccount(moved);
+    model.save();
+
+    store.release(true);  // confirms the item of the old host only
+    EXPECT_EQ(storedPassword(), kSentinel) << "the item this account now reads does not exist yet";
+    ASSERT_EQ(store.writes.size(), 2);
+    EXPECT_EQ(store.writes[1].service, "quassel-core:other.example.org:4242");
+
+    store.release(true);
+    EXPECT_TRUE(storedPassword().isEmpty());
+}
+
+TEST_F(KeychainMigrationTest, removalDuringPendingWriteStaysRemoved)
+{
+    store.holdWrites = true;
+    CoreAccountModel model;
+    model.createOrUpdateAccount(unconfirmedAccount());
+    model.save();
+
+    model.removeAccount(AccountId(1));
+    model.save();
+    ASSERT_TRUE(CoreAccountSettings().knownAccounts().isEmpty());
+
+    // The id is taken by a new account before the old write reports back
+    CoreAccount fresh = keychainAccount();
+    fresh.setHostName("fresh.example.org");
+    model.createOrUpdateAccount(fresh);
+    model.save();
+
+    store.release(false);
+    EXPECT_TRUE(storedPassword().isEmpty()) << "the removed account's password must not reappear in another one";
+    EXPECT_TRUE(storedAccount().value("UseKeychain").toBool());
+    EXPECT_TRUE(model.account(AccountId(1)).password().isEmpty());
+    EXPECT_EQ(store.writes.size(), 1);
+}
+
+TEST_F(KeychainMigrationTest, writeOfRemovedAccountDoesNotConfirmItsSuccessor)
+{
+    store.holdWrites = true;
+    CoreAccountModel model;
+    model.createOrUpdateAccount(unconfirmedAccount("old"));
+    model.save();
+    model.removeAccount(AccountId(1));
+    model.save();
+
+    // The id is taken by a new account with a password of its own, which starts its own write
+    CoreAccount fresh = unconfirmedAccount("fresh");
+    fresh.setHostName("fresh.example.org");
+    model.createOrUpdateAccount(fresh);
+    model.save();
+    ASSERT_EQ(store.held.size(), 2);
+
+    store.release(true);  // the removed account's write
+    EXPECT_EQ(storedPassword(), "fresh") << "only its own write may confirm the new account";
+    EXPECT_EQ(store.held.size(), 1);
+
+    store.release(true);
+    EXPECT_TRUE(storedPassword().isEmpty());
+}
+
+TEST_F(KeychainMigrationTest, removalDuringPendingWriteLeavesNothingBehind)
+{
+    for (bool ok : {false, true}) {
+        store.writes.clear();
+        store.holdWrites = true;
+        CoreAccountModel model;
+        model.createOrUpdateAccount(unconfirmedAccount());
+        model.save();
+        model.removeAccount(AccountId(1));
+        model.save();
+
+        store.release(ok);
+        EXPECT_TRUE(CoreAccountSettings().knownAccounts().isEmpty());
+        EXPECT_EQ(model.rowCount(), 0);
+    }
+}
+
+TEST_F(KeychainMigrationTest, untickingDuringPendingWriteKeepsPasswordInSettings)
+{
+    for (bool ok : {false, true}) {
+        store.writes.clear();
+        store.holdWrites = true;
+        CoreAccountModel model;
+        model.createOrUpdateAccount(unconfirmedAccount());
+        model.save();
+
+        model.createOrUpdateAccount(plaintextAccount());
+        model.save();
+        EXPECT_EQ(storedPassword(), kSentinel);
+
+        store.release(ok);
+        EXPECT_EQ(storedPassword(), kSentinel);
+        EXPECT_FALSE(storedAccount().value("UseKeychain").toBool());
+        EXPECT_EQ(model.account(AccountId(1)).password(), kSentinel);
+        EXPECT_EQ(store.writes.size(), 1);
+    }
+}
+
+TEST_F(KeychainMigrationTest, rejectedPasswordChangeKeepsOldPassword)
+{
+    CoreAccountModel model;
+    CoreAccount account = plaintextAccount();
+    account.setPassword("old");
+    model.createOrUpdateAccount(account);
+    model.save();
+
+    model.stagePasswordChange(AccountId(1), "new");
+    EXPECT_EQ(model.account(AccountId(1)).password(), "old") << "nothing changes before the core answers";
+    model.finishPasswordChange(false);
+    model.save();
+    EXPECT_EQ(model.account(AccountId(1)).password(), "old");
+    EXPECT_EQ(storedPassword(), "old");
+
+    // A late or repeated answer has nothing left to apply
+    model.finishPasswordChange(true);
+    EXPECT_EQ(storedPassword(), "old");
+}
+
+TEST_F(KeychainMigrationTest, acceptedPasswordChangeIsSaved)
+{
+    // Settings mode
+    {
+        CoreAccountModel model;
+        CoreAccount account = plaintextAccount();
+        account.setPassword("old");
+        model.createOrUpdateAccount(account);
+        model.save();
+        model.stagePasswordChange(AccountId(1), "new");
+        model.finishPasswordChange(true);
+        EXPECT_EQ(storedPassword(), "new");
+        EXPECT_TRUE(store.writes.isEmpty());
+    }
+
+    // Keychain mode: the new password goes through the confirmed write
+    {
+        CoreAccountSettings().clearAccounts();
+        store.holdWrites = true;
+        CoreAccountModel model;
+        model.createOrUpdateAccount(keychainAccount());
+        model.save();
+        model.stagePasswordChange(AccountId(1), "new");
+        model.finishPasswordChange(true);
+        ASSERT_EQ(store.writes.size(), 1);
+        EXPECT_EQ(store.writes[0].password, "new");
+        EXPECT_EQ(storedPassword(), "new");
+        store.release(true);
+        EXPECT_TRUE(storedPassword().isEmpty());
+    }
+}
+
+// The settings page edits a copy of the model and is dirty while the two differ (CoreAccountSettingsPage)
+
+TEST_F(KeychainMigrationTest, editableCopyIsCleanAfterConfirmedMigration)
+{
+    for (bool ok : {true, false}) {
+        store.writes.clear();
+        CoreAccountSettings().clearAccounts();
+        store.holdWrites = true;
+        CoreAccountModel saved;
+        saved.createOrUpdateAccount(plaintextAccount());
+        saved.save();
+
+        CoreAccountModel page(&saved);
+        QObject::connect(&saved, &CoreAccountModel::passwordStorageSettled, &page, &CoreAccountModel::adoptSettledAccount);
+
+        // Tick "Store in system keychain", Apply
+        CoreAccount ticked = plaintextAccount();
+        ticked.setUseKeychain(true);
+        page.createOrUpdateAccount(ticked);
+        EXPECT_TRUE(page != saved);
+        saved.update(&page);
+        saved.save();
+        EXPECT_TRUE(page == saved);
+
+        store.release(ok);
+        EXPECT_EQ(saved.account(AccountId(1)).password().isEmpty(), ok);
+        EXPECT_EQ(saved.account(AccountId(1)).useKeychain(), ok);
+        EXPECT_TRUE(page == saved) << "the page must not stay dirty";
+
+        // Applying again writes nothing more
+        saved.update(&page);
+        saved.save();
+        EXPECT_EQ(store.writes.size(), 1);
+        EXPECT_EQ(storedPassword().isEmpty(), ok);
+    }
+}
+
+TEST_F(KeychainMigrationTest, editableCopyKeepsEditsMadeDuringPendingWrite)
+{
+    store.holdWrites = true;
+    CoreAccountModel saved;
+    saved.createOrUpdateAccount(unconfirmedAccount());
+    CoreAccountModel page(&saved);
+    QObject::connect(&saved, &CoreAccountModel::passwordStorageSettled, &page, &CoreAccountModel::adoptSettledAccount);
+    saved.save();
+
+    page.createOrUpdateAccount(unconfirmedAccount("edited"));
+    store.release(true);
+    EXPECT_EQ(page.account(AccountId(1)).password(), "edited");
+    EXPECT_TRUE(page != saved);
+}
+
+TEST_F(KeychainMigrationTest, editableCopyFollowsFallbackWithoutStore)
+{
+    store.available = false;
+    CoreAccountModel saved;
+    CoreAccountModel page(&saved);
+    QObject::connect(&saved, &CoreAccountModel::passwordStorageSettled, &page, &CoreAccountModel::adoptSettledAccount);
+    page.createOrUpdateAccount(unconfirmedAccount());
+    saved.update(&page);
+    saved.save();
+
+    EXPECT_FALSE(saved.account(AccountId(1)).useKeychain());
+    EXPECT_EQ(storedPassword(), kSentinel);
+    EXPECT_TRUE(page == saved);
 }

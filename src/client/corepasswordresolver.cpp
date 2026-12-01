@@ -124,12 +124,11 @@ void CorePasswordResolver::loginFailed(CoreAccount* account)
 
 CoreAccount CorePasswordResolver::loginSucceeded(const CoreAccount& account)
 {
-    if (!(account.storePassword() && account.useKeychain()))
+    // Only a password that was read from the keychain may be dropped here: the keychain already holds it.
+    // A typed or settings-sourced one stays in the account; CoreAccountModel::save() moves it into the keychain
+    // and drops it only once the write is confirmed.
+    if (!(_fromKeychain && account.storePassword() && account.useKeychain()))
         return account;
-
-    PasswordStore* s = store();
-    if (!_fromKeychain && s && !account.password().isEmpty())
-        s->writePassword(PasswordStore::serviceName(account), account.user(), account.password());
 
     CoreAccount stripped = account;
     stripped.setPassword(QString());

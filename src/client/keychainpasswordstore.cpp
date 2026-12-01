@@ -80,6 +80,7 @@ void KeychainPasswordStore::startRead(const QString& service, const QString& acc
 void KeychainPasswordStore::writePassword(const QString& service, const QString& account, const QString& password, QObject* context,
                                           WriteCallback callback)
 {
+    Q_ASSERT(!callback || context);
     auto* job = new QKeychain::WritePasswordJob(service, this);
     job->setKey(account);
     job->setInsecureFallback(false);

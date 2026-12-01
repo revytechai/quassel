@@ -33,8 +33,8 @@
 class PasswordStore;
 
 /**
- * Decides when to read a core account password from the password store, applies it, and writes it back
- * once the core has confirmed the login.
+ * Decides when to read a core account password from the password store, applies it, and keeps track of
+ * whether the password in use came from there.
  *
  * One resolver belongs to one connection attempt. It never blocks and never runs an event loop.
  */
@@ -63,8 +63,9 @@ public:
     void loginFailed(CoreAccount* account);
 
     /**
-     * The core confirmed the login. For a keychain account, stores a typed password and returns a copy
-     * with the password stripped; any other account is returned unchanged.
+     * The core confirmed the login. Returns a copy without the password if (and only if) that password was read
+     * from the keychain; any other account is returned unchanged. Never writes to the store: a typed password is
+     * moved into the keychain by CoreAccountModel::save(), which drops it only after the write is confirmed.
      */
     CoreAccount loginSucceeded(const CoreAccount& account);
 

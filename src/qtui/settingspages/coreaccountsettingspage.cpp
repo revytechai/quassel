@@ -49,6 +49,11 @@ CoreAccountSettingsPage::CoreAccountSettingsPage(QWidget* parent)
 
     connect(ui.accountView->selectionModel(), &QItemSelectionModel::selectionChanged, this, &CoreAccountSettingsPage::setWidgetStates);
     connect(ui.autoConnectAccount, selectOverload<int>(&QComboBox::currentIndexChanged), this, &CoreAccountSettingsPage::widgetHasChanged);
+
+    // Once the keychain has confirmed (or refused) a password, the saved account changes after save() has returned.
+    // The editable copy follows, so the page does not stay dirty and a later Apply does not write the password again.
+    connect(Client::coreAccountModel(), &CoreAccountModel::passwordStorageSettled, model(), &CoreAccountModel::adoptSettledAccount);
+    connect(Client::coreAccountModel(), &CoreAccountModel::passwordStorageSettled, this, &CoreAccountSettingsPage::widgetHasChanged, Qt::QueuedConnection);
     setWidgetStates();
 }
 
