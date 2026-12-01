@@ -51,14 +51,56 @@ void CorePasswordResolver::query(CoreAccount* account, QObject* context, std::fu
         return;
     }
     const quint64 generation = _generation;
-    s->readPassword(PasswordStore::serviceName(*account), account->user(), context, [this, account, generation, done = std::move(done)](bool found, const QString& password) {
+    s->readPassword(PasswordStore::serviceName(*account), account->user(), context,
+                    [this, account, context, generation, done = std::move(done)](PasswordStore::ReadStatus status, const QString& password) mutable {
         if (generation != _generation)
             return;  // superseded by cancel() or a newer query
-        if (found) {
+        if (status == PasswordStore::ReadStatus::Found) {
             account->setPassword(password);
             _fromKeychain = true;
+            done();
+            return;
         }
+        if (status == PasswordStore::ReadStatus::Failed) {
+            done();  // an error is not a miss: no fallback, straight to the prompt
+            return;
+        }
+        // Miss: the user may already have an item under the bare host name (created outside Quassel).
+        // It is only ever read, never written, updated or deleted by us.
+        QStringList services;
+        const QString host = account->hostName();
+        if (!host.isEmpty()) {
+            services << host;
+            if (host.toLower() != host)
+                services << host.toLower();
+        }
+        queryFallback(account, context, generation, services, std::move(done));
+    });
+}
+
+void CorePasswordResolver::queryFallback(CoreAccount* account, QObject* context, quint64 generation, QStringList services, std::function<void()> done)
+{
+    PasswordStore* s = store();
+    if (services.isEmpty() || !s) {
         done();
+        return;
+    }
+    const QString service = services.takeFirst();
+    s->readPasswordReadOnly(service, account->user(), context,
+                            [this, account, context, generation, services, done = std::move(done)](PasswordStore::ReadStatus status, const QString& password) mutable {
+        if (generation != _generation)
+            return;
+        if (status == PasswordStore::ReadStatus::Found) {
+            account->setPassword(password);
+            _fromKeychain = true;  // keychain-sourced: loginSucceeded() must not copy it into our own item
+            done();
+            return;
+        }
+        if (status == PasswordStore::ReadStatus::Failed) {
+            done();
+            return;
+        }
+        queryFallback(account, context, generation, services, std::move(done));
     });
 }
 

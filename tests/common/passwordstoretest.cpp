@@ -67,9 +67,13 @@ public:
     void readPassword(const QString& service, const QString& account, QObject* context, ReadCallback callback) override
     {
         ++reads;
-        const bool hit = !failReads && items.contains(service + QLatin1Char('\n') + account);
-        const QString password = hit ? items.value(service + QLatin1Char('\n') + account) : QString();
-        QMetaObject::invokeMethod(context, [hit, password, callback]() { callback(hit, password); }, Qt::QueuedConnection);
+        deliver(service, account, context, callback);
+    }
+
+    void readPasswordReadOnly(const QString& service, const QString& account, QObject* context, ReadCallback callback) override
+    {
+        readOnlyServices.append(service);
+        deliver(service, account, context, callback);
     }
 
     void writePassword(const QString& service, const QString& account, const QString& password) override
@@ -77,7 +81,16 @@ public:
         writes.append({service, account, password});
     }
 
+    void deliver(const QString& service, const QString& account, QObject* context, ReadCallback callback)
+    {
+        const QString key = service + QLatin1Char('\n') + account;
+        const ReadStatus status = failReads ? ReadStatus::Failed : (items.contains(key) ? ReadStatus::Found : ReadStatus::NotFound);
+        const QString password = status == ReadStatus::Found ? items.value(key) : QString();
+        QMetaObject::invokeMethod(context, [status, password, callback]() { callback(status, password); }, Qt::QueuedConnection);
+    }
+
     bool available{true};
+    QStringList readOnlyServices;
     bool failReads{false};
     int reads{0};
     QList<Write> writes;
@@ -215,6 +228,8 @@ TEST_F(PasswordStoreTest, missOrErrorLeavesPasswordEmpty)
         QObject context;
         int done = 0;
         resolver.query(&account, &context, [&]() { ++done; });
+        drain();
+        drain();  // miss is followed by the read-only fallbacks (bare and lowercased host)
         drain();
         EXPECT_EQ(done, 1);
         EXPECT_TRUE(account.password().isEmpty());
@@ -388,4 +403,159 @@ TEST_F(PasswordStoreTest, debugOutputRedactsPassword)
     qDebug() << account;
     ASSERT_FALSE(s_messages.isEmpty());
     EXPECT_TRUE(s_messages.last().contains("UseKeychain"));
+}
+
+// Fallback to an item the user already has under the bare host name (created outside Quassel)
+
+namespace {
+
+/// Account whose host is stored in mixed case, with only a bare-host item in the store
+CoreAccount runQuery(FakePasswordStore& store, CorePasswordResolver& resolver, int* done = nullptr)
+{
+    CoreAccount account = keychainAccount();
+    resolver.setStoreOverride(&store);
+    QObject context;
+    int count = 0;
+    resolver.query(&account, &context, [&]() { ++count; });
+    QCoreApplication::processEvents();
+    QCoreApplication::processEvents();
+    QCoreApplication::processEvents();
+    if (done)
+        *done = count;
+    return account;
+}
+
+}  // namespace
+
+TEST_F(PasswordStoreTest, namespacedHitDoesNotFallBack)
+{
+    CorePasswordResolver resolver;
+    int done = 0;
+    CoreAccount account = runQuery(store, resolver, &done);
+    EXPECT_EQ(done, 1);
+    EXPECT_EQ(account.password(), kSentinel);
+    EXPECT_EQ(store.reads, 1);
+    EXPECT_TRUE(store.readOnlyServices.isEmpty());
+}
+
+TEST_F(PasswordStoreTest, namespacedMissBareHitIsKeychainSourcedAndNeverWritten)
+{
+    store.items.clear();
+    store.items.insert(QStringLiteral("Core.Example.ORG\nalice"), kSentinel);
+    CorePasswordResolver resolver;
+    resolver.setStoreOverride(&store);
+    CoreAccount account = keychainAccount();
+    QObject context;
+    int done = 0;
+    resolver.query(&account, &context, [&]() { ++done; });
+    drain();
+    drain();
+    EXPECT_EQ(done, 1);
+    EXPECT_EQ(account.password(), kSentinel);
+    EXPECT_EQ(store.reads, 1);
+    ASSERT_EQ(store.readOnlyServices.size(), 1);
+    EXPECT_EQ(store.readOnlyServices[0], "Core.Example.ORG") << "host exactly as stored in the account";
+
+    CoreAccount result = resolver.loginSucceeded(account);
+    EXPECT_TRUE(store.writes.isEmpty()) << "a bare-host password must not be copied to the namespaced item";
+    EXPECT_TRUE(result.password().isEmpty());
+}
+
+TEST_F(PasswordStoreTest, fallbackTriesLowercasedHostWhenItDiffers)
+{
+    store.items.clear();
+    store.items.insert(QStringLiteral("core.example.org\nalice"), kSentinel);
+    CorePasswordResolver resolver;
+    int done = 0;
+    CoreAccount account = runQuery(store, resolver, &done);
+    EXPECT_EQ(done, 1);
+    EXPECT_EQ(account.password(), kSentinel);
+    EXPECT_EQ(store.readOnlyServices, QStringList({"Core.Example.ORG", "core.example.org"}));
+}
+
+TEST_F(PasswordStoreTest, bothMissPromptsWithEmptyPassword)
+{
+    store.items.clear();
+    CorePasswordResolver resolver;
+    int done = 0;
+    CoreAccount account = runQuery(store, resolver, &done);
+    EXPECT_EQ(done, 1);
+    EXPECT_TRUE(account.password().isEmpty());
+    EXPECT_EQ(store.readOnlyServices.size(), 2);
+    EXPECT_TRUE(store.writes.isEmpty());
+}
+
+TEST_F(PasswordStoreTest, namespacedErrorDoesNotFallBack)
+{
+    store.items.insert(QStringLiteral("Core.Example.ORG\nalice"), kSentinel);
+    store.failReads = true;
+    CorePasswordResolver resolver;
+    int done = 0;
+    CoreAccount account = runQuery(store, resolver, &done);
+    EXPECT_EQ(done, 1);
+    EXPECT_TRUE(account.password().isEmpty());
+    EXPECT_EQ(store.reads, 1);
+    EXPECT_TRUE(store.readOnlyServices.isEmpty());
+}
+
+TEST_F(PasswordStoreTest, fallbackUsesReadOnlyPathAndNeverWrites)
+{
+    store.items.clear();
+    store.items.insert(QStringLiteral("Core.Example.ORG\nalice"), kSentinel);
+    CorePasswordResolver resolver;
+    CoreAccount account = runQuery(store, resolver);
+    EXPECT_EQ(store.reads, 1) << "only the namespaced read uses the default path";
+    EXPECT_EQ(store.readOnlyServices.size(), 1);
+    EXPECT_TRUE(store.writes.isEmpty());
+}
+
+TEST_F(PasswordStoreTest, generationGuardHoldsAcrossTwoStepRead)
+{
+    store.items.clear();
+    store.items.insert(QStringLiteral("Core.Example.ORG\nalice"), kSentinel);
+
+    // cancel() between the namespaced miss and the fallback read: the fallback never starts
+    {
+        CoreAccount account = keychainAccount();
+        CorePasswordResolver resolver;
+        resolver.setStoreOverride(&store);
+        QObject context;
+        int done = 0;
+        resolver.query(&account, &context, [&]() { ++done; });
+        resolver.cancel();
+        drain();
+        drain();
+        EXPECT_EQ(done, 0);
+        EXPECT_TRUE(account.password().isEmpty());
+        EXPECT_TRUE(store.readOnlyServices.isEmpty());
+    }
+    // cancel() while the fallback read is in flight: its result is dropped
+    {
+        CoreAccount account = keychainAccount();
+        CorePasswordResolver resolver;
+        resolver.setStoreOverride(&store);
+        QObject context;
+        int done = 0;
+        resolver.query(&account, &context, [&]() { ++done; });
+        drain();  // namespaced miss delivered, fallback read now queued
+        ASSERT_EQ(store.readOnlyServices.size(), 1);
+        resolver.cancel();
+        drain();
+        EXPECT_EQ(done, 0);
+        EXPECT_TRUE(account.password().isEmpty()) << "a cancelled read must not overwrite what the user typed";
+    }
+    // context destroyed while the fallback read is in flight
+    {
+        CoreAccount account = keychainAccount();
+        CorePasswordResolver resolver;
+        resolver.setStoreOverride(&store);
+        auto context = std::make_unique<QObject>();
+        int done = 0;
+        resolver.query(&account, context.get(), [&]() { ++done; });
+        drain();
+        context.reset();
+        drain();
+        EXPECT_EQ(done, 0);
+        EXPECT_TRUE(account.password().isEmpty());
+    }
 }

@@ -41,7 +41,15 @@ class CLIENT_EXPORT PasswordStore : public QObject
     Q_OBJECT
 
 public:
-    using ReadCallback = std::function<void(bool found, const QString& password)>;
+    /// Outcome of a read: a miss (no such item) is told apart from a failure (denied, no backend, ...)
+    enum class ReadStatus
+    {
+        Found,
+        NotFound,
+        Failed
+    };
+
+    using ReadCallback = std::function<void(ReadStatus status, const QString& password)>;
 
     explicit PasswordStore(QObject* parent = nullptr);
 
@@ -54,6 +62,14 @@ public:
      * The callback fires at most once, never synchronously, and never after @a context has been destroyed.
      */
     virtual void readPassword(const QString& service, const QString& account, QObject* context, ReadCallback callback) = 0;
+
+    /**
+     * Like readPassword(), for an item that belongs to the user and not to Quassel (e.g. one created by another
+     * tool). It must never modify, migrate or delete the item. On macOS this reads the legacy keychain only,
+     * because QtKeychain's default read migrates a legacy item into the data protection keychain and deletes the
+     * original.
+     */
+    virtual void readPasswordReadOnly(const QString& service, const QString& account, QObject* context, ReadCallback callback) = 0;
 
     virtual void writePassword(const QString& service, const QString& account, const QString& password) = 0;
 

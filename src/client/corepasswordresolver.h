@@ -26,6 +26,7 @@
 
 #include <QObject>
 #include <QString>
+#include <QStringList>
 
 #include "coreaccount.h"
 
@@ -44,7 +45,10 @@ public:
     bool shouldQuery(const CoreAccount& account, const QString& previousError, bool transportSecure) const;
 
     /**
-     * Reads the password asynchronously and calls @a done (once) when the result has been applied.
+     * Reads "quassel-core:<host>:<port>". Only on a plain miss (not on an error) it then reads, read-only, an item
+     * the user already has under the bare host name as stored in the account, then its lowercased form if that
+     * differs. A password found that way is keychain-sourced and is never copied into our own item.
+     * Calls @a done (once) when the result has been applied.
      * @a done is not called if cancel() was called meanwhile or @a context was destroyed.
      */
     void query(CoreAccount* account, QObject* context, std::function<void()> done);
@@ -69,6 +73,7 @@ public:
 
 private:
     PasswordStore* store() const;
+    void queryFallback(CoreAccount* account, QObject* context, quint64 generation, QStringList services, std::function<void()> done);
 
     bool _queried{false};
     bool _fromKeychain{false};

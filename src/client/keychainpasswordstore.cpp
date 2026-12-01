@@ -20,6 +20,8 @@
 
 #include "keychainpasswordstore.h"
 
+#include <utility>
+
 #include <QDebug>
 
 #include <qt6keychain/keychain.h>
@@ -36,20 +38,41 @@ bool KeychainPasswordStore::isAvailable() const
 
 void KeychainPasswordStore::readPassword(const QString& service, const QString& account, QObject* context, ReadCallback callback)
 {
+    startRead(service, account, context, std::move(callback), false);
+}
+
+void KeychainPasswordStore::readPasswordReadOnly(const QString& service, const QString& account, QObject* context, ReadCallback callback)
+{
+    startRead(service, account, context, std::move(callback), true);
+}
+
+void KeychainPasswordStore::startRead(const QString& service, const QString& account, QObject* context, ReadCallback callback, bool readOnly)
+{
     auto* job = new QKeychain::ReadPasswordJob(service, this);
     job->setKey(account);
     job->setInsecureFallback(false);
+#if defined(Q_OS_MACOS) && defined(HAVE_QTKEYCHAIN_MACOS_PREF)
+    // The default preference migrates an item found only in the legacy keychain (writes it to the data protection
+    // keychain, deletes the original). An item we do not own must be left where it is.
+    if (readOnly)
+        job->setMacOSKeychainPreference(QKeychain::MacOSKeychainPreference::LegacyKeychain);
+#else
+    Q_UNUSED(readOnly)
+#endif
     // With the context as receiver the callback is dropped if the context dies before the job finishes.
     // The job deletes itself once finished.
     connect(job, &QKeychain::Job::finished, context, [service, account, callback](QKeychain::Job* j) {
         auto* readJob = static_cast<QKeychain::ReadPasswordJob*>(j);
         if (readJob->error() == QKeychain::NoError && !readJob->textData().isEmpty()) {
-            callback(true, readJob->textData());
+            callback(ReadStatus::Found, readJob->textData());
             return;
         }
-        if (readJob->error() != QKeychain::NoError && readJob->error() != QKeychain::EntryNotFound)
-            qWarning() << "Keychain read failed for service" << service << "account" << account << "error" << int(readJob->error());
-        callback(false, QString());
+        if (readJob->error() == QKeychain::NoError || readJob->error() == QKeychain::EntryNotFound) {
+            callback(ReadStatus::NotFound, QString());
+            return;
+        }
+        qWarning() << "Keychain read failed for service" << service << "account" << account << "error" << int(readJob->error());
+        callback(ReadStatus::Failed, QString());
     });
     job->start();
 }
