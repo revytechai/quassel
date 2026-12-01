@@ -65,6 +65,11 @@ void CoreAccount::setStorePassword(bool store)
     _storePassword = store;
 }
 
+void CoreAccount::setUseKeychain(bool use)
+{
+    _useKeychain = use;
+}
+
 void CoreAccount::setHostName(const QString& hostname)
 {
     _hostName = hostname;
@@ -108,11 +113,13 @@ QVariantMap CoreAccount::toVariantMap(bool forcePassword) const
     v["Uuid"] = uuid().toString();
     v["Internal"] = isInternal();
     v["User"] = user();
-    if (_storePassword || forcePassword)
+    // In keychain mode the password lives in the system keychain, never in the settings
+    if ((_storePassword && !_useKeychain) || forcePassword)
         v["Password"] = password();
     else
         v["Password"] = QString();
     v["StorePassword"] = storePassword();
+    v["UseKeychain"] = useKeychain();
     v["HostName"] = hostName();
     v["Port"] = port();
     v["ProxyType"] = proxyType();
@@ -132,6 +139,7 @@ void CoreAccount::fromVariantMap(const QVariantMap& v)
     setUser(v.value("User").toString());
     setPassword(v.value("Password").toString());
     setStorePassword(v.value("StorePassword").toBool());
+    setUseKeychain(v.value("UseKeychain").toBool());
     setHostName(v.value("HostName").toString());
     setPort(v.value("Port").toUInt());
     setProxyType((QNetworkProxy::ProxyType)v.value("ProxyType").toInt());
@@ -140,7 +148,7 @@ void CoreAccount::fromVariantMap(const QVariantMap& v)
     setProxyHostName(v.value("ProxyHostName").toString());
     setProxyPort(v.value("ProxyPort").toUInt());
 
-    _storePassword = !password().isEmpty();
+    _storePassword = !password().isEmpty() || (_useKeychain && v.value("StorePassword").toBool());
 }
 
 bool CoreAccount::operator==(const CoreAccount& other) const
@@ -162,6 +170,7 @@ QDebug operator<<(QDebug dbg, const CoreAccount& acc)
                   << qPrintable(QString(", User:")) << acc.user()
                   << qPrintable(QString(", Password:")) << (acc.password().isEmpty() ? "<empty>" : "<redacted>")
                   << qPrintable(QString(", StorePassword:")) << acc.storePassword()
+                  << qPrintable(QString(", UseKeychain:")) << acc.useKeychain()
                   << qPrintable(QString(", HostName:")) << acc.hostName()
                   << qPrintable(QString(", Port:")) << acc.port()
                   << qPrintable(QString(", ProxyType:")) << acc.proxyType()

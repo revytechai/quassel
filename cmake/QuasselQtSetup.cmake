@@ -191,6 +191,15 @@ if (BUILD_CORE)
     endif()
 endif()
 
+if (BUILD_GUI AND WITH_KEYCHAIN)
+    find_package(Qt6Keychain 0.14.1 QUIET)
+    set_package_properties(Qt6Keychain PROPERTIES TYPE OPTIONAL
+        URL "https://github.com/frankosterfeld/qtkeychain"
+        DESCRIPTION "Platform-independent Qt API for storing passwords securely"
+        PURPOSE "Enables storing core account passwords in the system keychain"
+    )
+endif()
+
 function(quassel_qt_add_dbus_interface outvar xml basename)
     qt6_add_dbus_interface(${outvar} ${xml} ${basename} ${ARGN})
     set(${outvar} ${${outvar}} PARENT_SCOPE)
