@@ -46,6 +46,7 @@ public:
 
     inline QString user() const { return _user; }
     inline bool storePassword() const { return _storePassword; }
+    inline bool useKeychain() const { return _useKeychain; }
     inline QString hostName() const { return _hostName; }
     inline uint port() const { return _port; }
 
@@ -61,6 +62,7 @@ public:
 
     void setUser(const QString& user);
     void setStorePassword(bool);
+    void setUseKeychain(bool);
     void setHostName(const QString& hostname);
     void setPort(uint port);
 
@@ -89,6 +91,7 @@ private:
     QString _user, _password, _hostName;
     uint _port;
     bool _storePassword{};
+    bool _useKeychain{false};
     QNetworkProxy::ProxyType _proxyType;
     QString _proxyUser, _proxyPassword, _proxyHostName;
     uint _proxyPort;

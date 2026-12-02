@@ -396,12 +396,34 @@ void ClientAuthHandler::login(const QString& user, const QString& password, bool
     _account.setUser(user);
     _account.setPassword(password);
     _account.setStorePassword(remember);
+    _passwordResolver.cancel();
+    _passwordResolver.passwordEntered();
     login();
 }
 
 void ClientAuthHandler::login(const QString& previousError)
 {
     emit statusMessage(tr("Logging in..."));
+
+    if (!previousError.isEmpty())
+        _passwordResolver.loginFailed(&_account);
+
+    const bool secure = (socket() && socket()->isEncrypted()) || isLocal();
+    if (_passwordResolver.shouldQuery(_account, previousError, secure)) {
+        emit statusMessage(tr("Waiting for the system keychain..."));
+        _passwordResolver.query(&_account, this, [this]() {
+            if (!_peer || !socket() || socket()->state() != QAbstractSocket::ConnectedState)
+                return;
+            doLogin(QString());
+        });
+        return;
+    }
+
+    doLogin(previousError);
+}
+
+void ClientAuthHandler::doLogin(const QString& previousError)
+{
     if (_account.user().isEmpty() || _account.password().isEmpty() || !previousError.isEmpty()) {
         bool valid = false;
         emit userAuthenticationRequired(&_account, &valid, previousError);  // *must* be a synchronous call
@@ -409,6 +431,7 @@ void ClientAuthHandler::login(const QString& previousError)
             requestDisconnect(tr("Login canceled"));
             return;
         }
+        _passwordResolver.passwordEntered();
     }
 
     _peer->dispatch(Protocol::Login(_account.user(), _account.password()));
@@ -423,7 +446,7 @@ void ClientAuthHandler::handle(const Protocol::LoginSuccess& msg)
 {
     Q_UNUSED(msg)
 
-    emit loginSuccessful(_account);
+    emit loginSuccessful(_passwordResolver.loginSucceeded(_account));
 }
 
 void ClientAuthHandler::handle(const Protocol::SessionState& msg)

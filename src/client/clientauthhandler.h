@@ -22,6 +22,7 @@
 
 #include "authhandler.h"
 #include "compressor.h"
+#include "corepasswordresolver.h"
 #include "coreaccount.h"
 
 class QSslSocket;
@@ -88,6 +89,7 @@ private:
     void setPeer(RemotePeer* peer);
     void checkAndEnableSsl(bool coreSupportsSsl);
     void startRegistration();
+    void doLogin(const QString& previousError);
 
 private slots:
     void onSocketConnected();
@@ -111,6 +113,7 @@ private:
     QVariantList _backendInfo;
     QVariantList _authenticatorInfo;
     CoreAccount _account;
+    CorePasswordResolver _passwordResolver;
     bool _probing;
     bool _legacy;
     bool _tls;

@@ -1,0 +1,80 @@
+/***************************************************************************
+ *   Copyright (C) 2005-2026 by the Quassel Project                        *
+ *   devel@quassel-irc.org                                                 *
+ *                                                                         *
+ *   This program is free software; you can redistribute it and/or modify  *
+ *   it under the terms of the GNU General Public License as published by  *
+ *   the Free Software Foundation; either version 2 of the License, or     *
+ *   (at your option) version 3.                                           *
+ *                                                                         *
+ *   This program is distributed in the hope that it will be useful,       *
+ *   but WITHOUT ANY WARRANTY; without even the implied warranty of        *
+ *   MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the         *
+ *   GNU General Public License for more details.                          *
+ *                                                                         *
+ *   You should have received a copy of the GNU General Public License     *
+ *   along with this program; if not, write to the                         *
+ *   Free Software Foundation, Inc.,                                       *
+ *   51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.         *
+ ***************************************************************************/
+
+#pragma once
+
+#include "client-export.h"
+
+#include <functional>
+
+#include <QObject>
+#include <QString>
+
+class CoreAccount;
+
+/**
+ * Abstract, read-only access to a secret store that holds core account passwords.
+ *
+ * Quassel looks passwords up here; it never stores them. There is deliberately no way to write through this
+ * interface.
+ *
+ * The default implementation (KeychainPasswordStore) talks to the system keychain through QtKeychain and only
+ * exists when Quassel is built with it; without it, instance() returns nullptr and behavior is exactly the
+ * pre-keychain one.
+ */
+class CLIENT_EXPORT PasswordStore : public QObject
+{
+    Q_OBJECT
+
+public:
+    /// Outcome of a read: a miss (no such item) is told apart from a failure (denied, no backend, ...)
+    enum class ReadStatus
+    {
+        Found,
+        NotFound,
+        Failed
+    };
+
+    using ReadCallback = std::function<void(ReadStatus status, const QString& password)>;
+
+    explicit PasswordStore(QObject* parent = nullptr);
+
+    /// Whether this store can be offered to the user at all
+    virtual bool isAvailable() const = 0;
+
+    /**
+     * Looks up the password stored for service/account.
+     *
+     * A store only ever reads: an implementation must never create, modify, migrate or delete an item. The items
+     * belong to the user, who puts them into the keychain with the tools of the system.
+     *
+     * The callback fires at most once, never synchronously, and never after @a context has been destroyed.
+     */
+    virtual void readPassword(const QString& service, const QString& account, QObject* context, ReadCallback callback) = 0;
+
+    /// The store in use, or nullptr if there is none. Not owned by the caller.
+    static PasswordStore* instance();
+
+    /// Replaces the store in use (non-owning). Passing nullptr restores the default.
+    static void setInstance(PasswordStore* store);
+
+    /// Keychain service name for a core account: "quassel-core:<host lowercased>:<port>"
+    static QString serviceName(const CoreAccount& account);
+};
