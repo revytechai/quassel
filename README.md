@@ -60,7 +60,8 @@ On Linux, FreeBSD, and macOS, `quasselcore --mcp-stdio` accepts one
 newline-delimited JSON-RPC message per line, with a 1 MiB input limit.
 Provide the bearer credential with `--mcp-token-file` or
 `QUASSEL_MCP_TOKEN`. Protocol replies use stdout and diagnostics use
-stderr. See [quasselcore-mcp(7)](data/quasselcore-mcp.7) for details.
+stderr. The core closes the transport if queued replies exceed 4 MiB.
+See [quasselcore-mcp(7)](data/quasselcore-mcp.7) for details.
 
 ## Getting involved
 

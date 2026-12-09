@@ -116,6 +116,9 @@ public:
     //! Return necessary data for restoring the session after restarting the core
     void restoreSessionState();
 
+    enum class NetworkRemoval { NotLoaded, Failed, Pending, Removed };
+    NetworkRemoval requestNetworkRemoval(NetworkId id);
+
 public slots:
     void addClient(RemotePeer* peer);
     void addClient(InternalPeer* peer);
@@ -211,7 +214,7 @@ private slots:
     void recvStatusMsgFromServer(QString msg);
     void recvMessageFromServer(RawMessage msg);
 
-    void destroyNetwork(NetworkId);
+    bool destroyNetwork(NetworkId);
 
     void clientsConnected();
     void clientsDisconnected();

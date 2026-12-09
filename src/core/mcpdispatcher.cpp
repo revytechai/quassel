@@ -1052,18 +1052,21 @@ QJsonObject McpDispatcher::executeTool(const McpAuthContext& auth,
             return makeError(id, ErrConfirmationRequired, "Confirmation token is invalid, has expired, or does not match the original request (same API token and identical arguments required).");
         }
 
-        SessionThread* st = activeSession(effectiveUserId);
-        if (st) {
-            st->invokeOnSession([netId](CoreSession* sess) {
-                if (sess) {
-                    sess->removeNetwork(netId);
-                }
-            });
+        using Removal = CoreSession::NetworkRemoval;
+        Removal removal = Removal::NotLoaded;
+        if (SessionThread* st = activeSession(effectiveUserId)) {
+            if (!st->invokeOnSession([netId, &removal](CoreSession* sess) {
+                    removal = sess->requestNetworkRemoval(netId);
+                })) {
+                return makeError(id, ErrInternalError, "The session did not execute the network removal request.");
+            }
         }
 
-        const bool ok = Core::removeNetwork(effectiveUserId, netId);
+        if (removal == Removal::NotLoaded) {
+            removal = Core::removeNetwork(effectiveUserId, netId) ? Removal::Removed : Removal::Failed;
+        }
         QJsonObject res;
-        res["status"] = ok ? "deleted" : "failed";
+        res["status"] = removal == Removal::Pending ? "pending" : (removal == Removal::Removed ? "deleted" : "failed");
         res["networkId"] = netId.toInt();
         return res;
     }
@@ -1595,9 +1598,7 @@ QJsonObject McpDispatcher::executeTool(const McpAuthContext& auth,
         }
 
         SessionThread* st = activeSession(effectiveUserId);
-        if (st) {
-            st->invokeOnSession([bufId, hide, permanent](CoreSession* sess) {
-                if (!sess) return;
+        if (!st || !st->invokeOnSession([bufId, hide, permanent](CoreSession* sess) {
                 auto bvm = sess->bufferViewManager();
                 if (bvm) {
                     for (auto* cfg : bvm->bufferViewConfigs()) {
@@ -1611,7 +1612,8 @@ QJsonObject McpDispatcher::executeTool(const McpAuthContext& auth,
                         }
                     }
                 }
-            });
+            })) {
+            return makeError(id, ErrInternalError, "The session did not execute the buffer visibility request.");
         }
 
         QJsonObject res;
@@ -1749,19 +1751,18 @@ QJsonObject McpDispatcher::executeTool(const McpAuthContext& auth,
             return makeError(id, ErrAuthFailed, "Forbidden: 'set_away' requires Write or Admin scope.");
         }
         const bool away = args.value("away").toBool(true);
-        const QString awayMsg = args.value("message").toString();
+        const QString requestedMessage = args.value("message").toString();
+        const QString awayMsg = away ? (requestedMessage.trimmed().isEmpty() ? tr("away") : requestedMessage) : QString();
 
         SessionThread* st = ensureSession(effectiveUserId);
-        if (st) {
-            st->invokeOnSession([away, awayMsg](CoreSession* sess) {
-                if (sess) {
-                    sess->globalAway(away ? awayMsg : QString());
-                }
-            });
+        if (!st || !st->invokeOnSession([awayMsg](CoreSession* sess) {
+                sess->globalAway(awayMsg);
+            })) {
+            return makeError(id, ErrInternalError, "The session did not execute the away request.");
         }
         QJsonObject res;
         res["away"] = away;
-        res["message"] = away ? awayMsg : QString();
+        res["message"] = awayMsg;
         return res;
     }
 
@@ -1956,7 +1957,7 @@ QJsonArray McpDispatcher::buildToolsSchema(const McpAuthContext& auth)
         props["network_id"] = pNet;
         confirmProps(props);
         props["target_user"] = targetUserProp();
-        addTool("network_delete", "Permanently delete an IRC network configuration. Destructive: requires dry-run confirm=false first to obtain a confirmation token.", props, QJsonArray{"network_id"});
+        addTool("network_delete", "Permanently delete an IRC network configuration. Requires a confirmation token from a dry run. Returns pending while waiting for IRC disconnection. With Read scope, check completion using network_list.", props, QJsonArray{"network_id"});
     }
 
     // 11. channel_list (Read)

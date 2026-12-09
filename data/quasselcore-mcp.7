@@ -53,6 +53,7 @@ reads one JSON-RPC object per line from standard input.
 Responses are newline-delimited objects on standard output.
 Diagnostics go to standard error.
 The maximum input line is 1 MiB.
+The core closes the POSIX stdio transport if buffered replies exceed 4 MiB.
 .Pp
 Supply the bearer credential with
 .Fl -mcp-token-file
@@ -61,3 +62,19 @@ or the
 environment variable.
 Keep the credential file readable only by the account running the client
 or core.
+.Sh TOOL RESULTS
+When
+.Li network_delete
+must wait for an IRC connection to close, it returns
+.Li pending .
+With Read scope, use
+.Li network_list
+to check whether the network has been removed.
+.Pp
+.Li buffer_hide
+and
+.Li set_away
+return an error if the session cannot execute the request.
+When setting away status with an empty message,
+.Li set_away
+uses the default away message.

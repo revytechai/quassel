@@ -37,9 +37,12 @@
 #include <QHostAddress>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QMutex>
 #include <QPointer>
 #include <QRandomGenerator>
+#include <QSocketNotifier>
 #include <QSslServer>
+#include <QWaitCondition>
 
 #include "core.h"
 #include "mcpdispatcher.h"
@@ -60,39 +63,38 @@ int dupWithCloexec(int fd)
     return newFd;
 }
 
-bool writeStdioResponse(int fd, const QByteArray& frame)
+constexpr qsizetype kMaxQueuedStdioOutput{4 * McpServer::kMaxBodyBytes};
+constexpr qsizetype kStdioWriteChunk{64 * 1024};
+
+// Return zero when the notifier should wait for another writable event.
+ssize_t writeStdioResponse(int fd, const QByteArray& pendingOutput)
 {
     sigset_t blocked, previous, pending;
     sigemptyset(&blocked);
     sigaddset(&blocked, SIGPIPE);
     if (pthread_sigmask(SIG_BLOCK, &blocked, &previous) != 0) {
-        return false;
+        return -1;
     }
     if (sigpending(&pending) != 0) {
         pthread_sigmask(SIG_SETMASK, &previous, nullptr);
-        return false;
+        return -1;
     }
     const bool alreadyPending = sigismember(&pending, SIGPIPE) == 1;
 
-    qsizetype offset = 0;
-    while (offset < frame.size()) {
-        const ssize_t n = ::write(fd, frame.constData() + offset, static_cast<size_t>(frame.size() - offset));
-        if (n < 0 && errno == EINTR) {
-            continue;
-        }
-        if (n <= 0) {
-            // Consume only the SIGPIPE newly raised by this response.
-            if (n < 0 && errno == EPIPE && !alreadyPending && sigpending(&pending) == 0 && sigismember(&pending, SIGPIPE) == 1) {
-                int signal;
-                sigwait(&blocked, &signal);
-            }
-            break;
-        }
-        offset += n;
+    const auto bytes = static_cast<size_t>(std::min(pendingOutput.size(), kStdioWriteChunk));
+    const ssize_t written = ::write(fd, pendingOutput.constData(), bytes);
+    const int error = errno;
+    // Consume only the SIGPIPE newly raised by this response.
+    if (written < 0 && error == EPIPE && !alreadyPending && sigpending(&pending) == 0 && sigismember(&pending, SIGPIPE) == 1) {
+        int signal;
+        sigwait(&blocked, &signal);
     }
 
     pthread_sigmask(SIG_SETMASK, &previous, nullptr);
-    return offset == frame.size();
+    if (written < 0 && (error == EINTR || error == EAGAIN || error == EWOULDBLOCK)) {
+        return 0;
+    }
+    return written == 0 ? -1 : written;
 }
 #endif
 
@@ -160,6 +162,10 @@ public:
     bool stop()
     {
         requestInterruption();
+        {
+            QMutexLocker lock(&_framesMutex);
+            _frameConsumed.wakeAll();
+        }
 #ifndef Q_OS_WIN
         if (_wakePipe[1] >= 0) {
             const char b = 1;
@@ -170,6 +176,13 @@ public:
         }
 #endif
         return wait(3000);
+    }
+
+    void acknowledgeFrame()
+    {
+        QMutexLocker lock(&_framesMutex);
+        --_queuedFrames;
+        _frameConsumed.wakeOne();
     }
 
 signals:
@@ -212,12 +225,33 @@ protected:
 #else
         char buf[65536];
         while (!isInterruptionRequested() && std::fgets(buf, sizeof(buf), stdin)) {
+            if (!reserveFrame()) {
+                break;
+            }
             emit lineReceived(QByteArray(buf));
         }
 #endif
     }
 
 private:
+    bool reserveFrame()
+    {
+        QMutexLocker lock(&_framesMutex);
+        constexpr int maxQueuedFrames{8};
+        while (_queuedFrames >= maxQueuedFrames && !isInterruptionRequested()) {
+            _frameConsumed.wait(&_framesMutex);
+        }
+        if (isInterruptionRequested()) {
+            return false;
+        }
+        ++_queuedFrames;
+        return true;
+    }
+
+    QMutex _framesMutex;
+    QWaitCondition _frameConsumed;
+    int _queuedFrames{0};
+
 #ifndef Q_OS_WIN
     bool handleReadable()
     {
@@ -236,7 +270,7 @@ private:
 
     void flushPendingBuffer()
     {
-        if (!_buffer.isEmpty() && !_oversized) {
+        if (!_buffer.isEmpty() && !_oversized && reserveFrame()) {
             if (_buffer.endsWith('\r')) {
                 _buffer.chop(1);
             }
@@ -256,6 +290,9 @@ private:
                 }
                 pos = static_cast<int>(static_cast<const char*>(nlPtr) - chunk) + 1;
                 _oversized = false;
+                if (!reserveFrame()) {
+                    return;
+                }
                 emit lineTooLarge();
                 continue;
             }
@@ -266,6 +303,9 @@ private:
                 _buffer.clear();
                 _oversized = !nlPtr;
                 if (nlPtr) {
+                    if (!reserveFrame()) {
+                        return;
+                    }
                     emit lineTooLarge();
                     pos = segEnd + 1;
                     continue;
@@ -279,6 +319,9 @@ private:
             }
             if (_buffer.endsWith('\r')) {
                 _buffer.chop(1);
+            }
+            if (!reserveFrame()) {
+                return;
             }
             emit lineReceived(_buffer);
             _buffer.clear();
@@ -424,6 +467,7 @@ bool McpServer::startListening()
         if (!addr.isLoopback() && !_useTls) {
             qCritical() << "McpServer: Security restriction: Non-loopback listen address" << cleanTerm
                         << "requires valid TLS certificate and key! Refusing to start MCP server without TLS.";
+            stopListening();
             return false;
         }
 
@@ -1154,6 +1198,15 @@ bool McpServer::startStdioWithFds(int inFd, int outFd, const QString& rawToken, 
             return false;
         }
     }
+    _stdioOutFlags = ::fcntl(_stdioOutFd, F_GETFL);
+    if (_stdioOutFlags < 0 || ::fcntl(_stdioOutFd, F_SETFL, _stdioOutFlags | O_NONBLOCK) < 0) {
+        std::fprintf(stderr, "McpServer stdio: Failed to enable nonblocking output.\n");
+        stopStdio();
+        return false;
+    }
+    _stdioWritable = new QSocketNotifier(_stdioOutFd, QSocketNotifier::Write, this);
+    _stdioWritable->setEnabled(false);
+    connect(_stdioWritable, &QSocketNotifier::activated, this, &McpServer::flushStdioOutput);
 #else
     Q_UNUSED(outFd);
     Q_UNUSED(redirectStdout);
@@ -1165,11 +1218,17 @@ bool McpServer::startStdioWithFds(int inFd, int outFd, const QString& rawToken, 
     connect(_stdioThread, &StdioReaderThread::lineReceived, this, [this, activeReader](const QByteArray& line) {
         if (activeReader && activeReader.data() == _stdioThread) {
             onStdioLineReceived(line);
+            if (activeReader && activeReader.data() == _stdioThread) {
+                activeReader->acknowledgeFrame();
+            }
         }
     });
     connect(_stdioThread, &StdioReaderThread::lineTooLarge, this, [this, activeReader] {
         if (activeReader && activeReader.data() == _stdioThread) {
             onStdioLineTooLarge();
+            if (activeReader && activeReader.data() == _stdioThread) {
+                activeReader->acknowledgeFrame();
+            }
         }
     });
     _stdioThread->start();
@@ -1179,6 +1238,11 @@ bool McpServer::startStdioWithFds(int inFd, int outFd, const QString& rawToken, 
 }
 
 void McpServer::stopStdio()
+{
+    shutdownStdio(/*restoreStdout=*/true);
+}
+
+void McpServer::shutdownStdio(bool restoreStdout)
 {
     if (_stdioThread) {
         StdioReaderThread* reader = _stdioThread;
@@ -1193,9 +1257,21 @@ void McpServer::stopStdio()
         }
     }
 #ifndef Q_OS_WIN
+    if (_stdioWritable) {
+        _stdioWritable->setEnabled(false);
+        _stdioWritable->deleteLater();
+        _stdioWritable = nullptr;
+    }
+    _stdioOutput.clear();
+    if (_stdioOutFd >= 0 && _stdioOutFlags >= 0) {
+        ::fcntl(_stdioOutFd, F_SETFL, _stdioOutFlags);
+        _stdioOutFlags = -1;
+    }
     if (_savedStdoutFd >= 0) {
-        std::fflush(stdout);
-        ::dup2(_savedStdoutFd, STDOUT_FILENO);
+        if (restoreStdout) {
+            std::fflush(stdout);
+            ::dup2(_savedStdoutFd, STDOUT_FILENO);
+        }
         ::close(_savedStdoutFd);
         _savedStdoutFd = -1;
     }
@@ -1203,6 +1279,8 @@ void McpServer::stopStdio()
         ::close(_stdioOutFd);
         _stdioOutFd = -1;
     }
+#else
+    Q_UNUSED(restoreStdout);
 #endif
     _stdioRawToken.clear();
 }
@@ -1211,15 +1289,37 @@ void McpServer::writeStdioFrame(const QByteArray& jsonLine)
 {
     const QByteArray frame = jsonLine + '\n';
 #ifndef Q_OS_WIN
-    if (_stdioOutFd >= 0) {
-        if (!writeStdioResponse(_stdioOutFd, frame)) {
-            stopStdio();
+    if (_stdioWritable) {
+        if (frame.size() > kMaxQueuedStdioOutput - _stdioOutput.size()) {
+            qWarning() << "McpServer stdio: Output queue is full; closing the transport.";
+            shutdownStdio(/*restoreStdout=*/false);
+            return;
         }
-        return;
+        _stdioOutput.append(frame);
+        _stdioWritable->setEnabled(true);
     }
-#endif
+#else
     std::fwrite(frame.constData(), 1, static_cast<size_t>(frame.size()), stdout);
     std::fflush(stdout);
+#endif
+}
+
+void McpServer::flushStdioOutput()
+{
+#ifndef Q_OS_WIN
+    if (!_stdioWritable || _stdioOutput.isEmpty()) {
+        return;
+    }
+    const auto written = writeStdioResponse(_stdioOutFd, _stdioOutput);
+    if (written < 0) {
+        shutdownStdio(/*restoreStdout=*/false);
+        return;
+    }
+    _stdioOutput.remove(0, written);
+    if (_stdioOutput.isEmpty()) {
+        _stdioWritable->setEnabled(false);
+    }
+#endif
 }
 
 void McpServer::onStdioLineTooLarge()

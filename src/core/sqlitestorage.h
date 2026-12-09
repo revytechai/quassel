@@ -174,6 +174,9 @@ private:
     void bindNetworkInfo(QSqlQuery& query, const NetworkInfo& info);
     void bindServerInfo(QSqlQuery& query, const Network::Server& server);
 
+    template<typename Value, typename Decode>
+    QHash<QString, Value> readNetworkBufferSettings(UserId user, NetworkId networkId, const QString& queryName, Decode decode);
+
     inline void lockForRead() { _dbLock.lockForRead(); }
     inline void lockForWrite() { _dbLock.lockForWrite(); }
     inline void unlock() { _dbLock.unlock(); }

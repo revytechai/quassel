@@ -776,31 +776,45 @@ void CoreSession::createNetwork(const NetworkInfo& info_, const QStringList& per
 
 void CoreSession::removeNetwork(NetworkId id)
 {
+    requestNetworkRemoval(id);
+}
+
+CoreSession::NetworkRemoval CoreSession::requestNetworkRemoval(NetworkId id)
+{
     if (Core::accountType(user()) == AccountType::Agent && !Core::agentPolicy(user()).allowNetworkModification) {
         qWarning() << "Agent not permitted to remove network:" << user();
-        return;
+        return NetworkRemoval::Failed;
     }
     // Make sure the network is disconnected!
     CoreNetwork* net = network(id);
     if (!net)
-        return;
+        return NetworkRemoval::NotLoaded;
 
     if (net->connectionState() != Network::Disconnected) {
         // make sure we no longer receive data from the tcp buffer
         disconnect(net, &CoreNetwork::displayMsg, this, nullptr);
         disconnect(net, &CoreNetwork::displayStatusMsg, this, nullptr);
-        connect(net, &CoreNetwork::disconnected, this, &CoreSession::destroyNetwork);
-        net->disconnectFromIrc();
+        if (connect(net, &CoreNetwork::disconnected, this, &CoreSession::destroyNetwork, Qt::UniqueConnection)) {
+            net->disconnectFromIrc();
+        }
+        if (!network(id)) {
+            return NetworkRemoval::Removed;
+        }
+        return net->connectionState() == Network::Disconnected ? NetworkRemoval::Failed : NetworkRemoval::Pending;
     }
-    else {
-        destroyNetwork(id);
-    }
+    return destroyNetwork(id) ? NetworkRemoval::Removed : NetworkRemoval::Failed;
 }
 
-void CoreSession::destroyNetwork(NetworkId id)
+bool CoreSession::destroyNetwork(NetworkId id)
 {
-    Network* net = _networks.take(id);
-    if (net && Core::removeNetwork(user(), id)) {
+    CoreNetwork* net = network(id);
+    if (!net) {
+        return false;
+    }
+    disconnect(net, &CoreNetwork::disconnected, this, &CoreSession::destroyNetwork);
+    const auto buffers = Core::requestBufferIdsForNetwork(user(), id);
+    if (Core::removeNetwork(user(), id)) {
+        _networks.remove(id);
         // make sure that all unprocessed RawMessages from this network are removed
         QList<RawMessage>::iterator messageIter = _messageQueue.begin();
         while (messageIter != _messageQueue.end()) {
@@ -812,12 +826,16 @@ void CoreSession::destroyNetwork(NetworkId id)
             }
         }
         // remove buffers from syncer
-        for (BufferId bufferId : Core::requestBufferIdsForNetwork(user(), id)) {
-            _bufferSyncer->removeBuffer(bufferId);
+        for (BufferId bufferId : buffers) {
+            _bufferSyncer->BufferSyncer::removeBuffer(bufferId);
         }
         emit networkRemoved(id);
         net->deleteLater();
+        return true;
     }
+    connect(net, &CoreNetwork::displayMsg, this, &CoreSession::recvMessageFromServer, Qt::UniqueConnection);
+    connect(net, &CoreNetwork::displayStatusMsg, this, &CoreSession::recvStatusMsgFromServer, Qt::UniqueConnection);
+    return false;
 }
 
 void CoreSession::renameBuffer(const NetworkId& networkId, const QString& newName, const QString& oldName)

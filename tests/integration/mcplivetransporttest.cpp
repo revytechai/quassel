@@ -38,6 +38,7 @@
 #include <QJsonObject>
 #include <QMap>
 #include <QTcpSocket>
+#include <QTest>
 #include <QUuid>
 
 #include "core.h"
@@ -579,6 +580,56 @@ TEST_F(McpLiveTransportTest, confirmationTokenBoundToArguments)
         }
     }
     EXPECT_TRUE(netBStillExists);
+}
+
+TEST_F(McpLiveTransportTest, confirmedNetworkRemovalUsesTheActiveSession)
+{
+    const auto name = QStringLiteral("mcp-remove-%1").arg(QUuid::createUuid().toString(QUuid::Id128));
+    const auto uid = Core::addUser(name, "Password123!");
+    ASSERT_TRUE(uid.isValid());
+
+    NetworkInfo info;
+    info.networkName = "RemoveFromSession";
+    info.codecForEncoding = info.codecForDecoding = info.codecForServer = "UTF-8";
+    ASSERT_TRUE(Core::createNetwork(uid, info));
+    const NetworkId netId = info.networkId;
+    auto* session = Core::instance()->ensureSession(uid, false);
+    ASSERT_NE(session, nullptr);
+    ASSERT_TRUE(session->invokeOnSession([](CoreSession*) {}));
+
+    const auto token = setupTestToken(uid, "tok-remove-net", "Network Removal Token",
+        static_cast<uint32_t>(McpTokenScope::Read | McpTokenScope::Write));
+    Core::instance()->mcpTokenIndex()->reloadUser(uid);
+    const auto auth = Core::instance()->mcpTokenIndex()->authenticate(token);
+    ASSERT_TRUE(auth.has_value());
+    QJsonObject args{{"network_id", netId.toInt()}};
+    const auto challenge = callTool(*auth, "network_delete", args).value("error").toObject();
+    ASSERT_EQ(challenge.value("code").toInt(), McpDispatcher::ErrConfirmationRequired);
+    args["confirm"] = true;
+    args["confirmation_token"] = challenge.value("data").toObject().value("confirmation_token");
+    const auto response = callTool(*auth, "network_delete", args);
+    const auto toolResult = response.value("result").toObject();
+    const auto content = toolResult.value("content").toArray();
+    ASSERT_FALSE(content.isEmpty()) << QJsonDocument(response).toJson().constData();
+    const auto item = content.at(0).toObject();
+    const auto result = QJsonDocument::fromJson(item.value("text").toString().toUtf8()).object();
+    EXPECT_EQ(result.value("status").toString(), QString("deleted")) << QJsonDocument(response).toJson().constData();
+    for (const auto& network : Core::networks(uid)) {
+        EXPECT_NE(network.networkId, netId);
+    }
+}
+
+TEST_F(McpLiveTransportTest, setAwayWithNoMessageUsesDefault)
+{
+    const auto auth = Core::instance()->mcpTokenIndex()->authenticate(_agentToken);
+    ASSERT_TRUE(auth.has_value());
+    const auto reply = callTool(*auth, "set_away", {{"away", true}});
+    const auto content = reply.value("result").toObject().value("content").toArray();
+    ASSERT_FALSE(content.isEmpty()) << QJsonDocument(reply).toJson().constData();
+
+    const auto result = QJsonDocument::fromJson(content.first().toObject().value("text").toString().toUtf8()).object();
+    EXPECT_TRUE(result.value("away").toBool());
+    EXPECT_FALSE(result.value("message").toString().isEmpty());
 }
 
 // Regression: SessionThread only flagged itself initialised via a queued slot
@@ -1222,6 +1273,44 @@ TEST_F(McpLiveTransportTest, stdioStopDoesNotHangWhenInputStillOpen)
     // Keep inPipe.fds[1] open with zero bytes written
     stdioServer.stopStdio();
     EXPECT_LT(timer.elapsed(), 1000);
+}
+
+TEST_F(McpLiveTransportTest, stdioFlushesAfterOutputBecomesWritable)
+{
+    PipePair input;
+    PipePair output;
+    ASSERT_GE(input.fds[0], 0);
+    ASSERT_GE(output.fds[0], 0);
+    const int originalFlags = ::fcntl(output.fds[1], F_GETFL);
+    ASSERT_GE(originalFlags, 0);
+
+    McpServer stdioServer;
+    ASSERT_TRUE(stdioServer.startStdioWithFds(input.fds[0], output.fds[1], _agentToken));
+    ASSERT_NE(::fcntl(output.fds[1], F_GETFL) & O_NONBLOCK, 0);
+
+    // Temporarily fill the consumer's pipe before sending a normal request.
+    const QByteArray padding(4096, ' ');
+    qsizetype paddingBytes = 0;
+    ssize_t written;
+    while ((written = ::write(output.fds[1], padding.constData(), padding.size())) > 0) {
+        paddingBytes += written;
+    }
+    ASSERT_TRUE(errno == EAGAIN || errno == EWOULDBLOCK);
+    ASSERT_GT(paddingBytes, 0);
+    ASSERT_TRUE(writeAllToFd(input.fds[1], R"({"jsonrpc":"2.0","method":"ping","id":720})" "\n"));
+    QTest::qWait(30);
+
+    QByteArray drain(padding.size(), '\0');
+    while (paddingBytes > 0) {
+        const auto count = ::read(output.fds[0], drain.data(), static_cast<size_t>(std::min(drain.size(), paddingBytes)));
+        ASSERT_GT(count, 0);
+        paddingBytes -= count;
+    }
+    const auto reply = QJsonDocument::fromJson(readLineFromFd(output.fds[0])).object();
+    EXPECT_EQ(reply.value("id").toInt(), 720);
+
+    stdioServer.stopStdio();
+    EXPECT_EQ(::fcntl(output.fds[1], F_GETFL), originalFlags);
 }
 
 TEST_F(McpLiveTransportTest, stdioIsolatesStdout)

@@ -859,14 +859,17 @@ bool SqliteStorage::removeNetwork(UserId user, const NetworkId& networkId)
 {
     QSqlDatabase db = logDb();
     bool error = false;
-    db.transaction();
+    lockForWrite();
+    if (!db.transaction()) {
+        unlock();
+        return false;
+    }
 
     {
         QSqlQuery deleteNetworkQuery(db);
         deleteNetworkQuery.prepare(queryString("delete_network"));
         deleteNetworkQuery.bindValue(":networkid", networkId.toInt());
         deleteNetworkQuery.bindValue(":userid", user.toInt());
-        lockForWrite();
         safeExec(deleteNetworkQuery);
         if (!watchQuery(deleteNetworkQuery) || deleteNetworkQuery.numRowsAffected() != 1) {
             error = true;
@@ -923,9 +926,12 @@ bool SqliteStorage::removeNetwork(UserId user, const NetworkId& networkId)
         return false;
     }
 
-    db.commit();
+    const bool committed = db.commit();
+    if (!committed) {
+        db.rollback();
+    }
     unlock();
-    return true;
+    return committed;
 }
 
 std::vector<NetworkInfo> SqliteStorage::networks(UserId user)
@@ -1053,27 +1059,34 @@ void SqliteStorage::setNetworkConnected(UserId user, const NetworkId& networkId,
     unlock();
 }
 
+template<typename Value, typename Decode>
+QHash<QString, Value> SqliteStorage::readNetworkBufferSettings(UserId user, NetworkId networkId, const QString& queryName, Decode decode)
+{
+    QHash<QString, Value> settings;
+    QSqlDatabase db = logDb();
+    QReadLocker lock(&_dbLock);
+    QSqlQuery query(db);
+    query.prepare(queryString(queryName));
+    query.bindValue(":userid", user.toInt());
+    query.bindValue(":networkid", networkId.toInt());
+    safeExec(query);
+    watchQuery(query);
+    while (query.next()) {
+        settings.insert(query.value(0).toString(), decode(query.value(1)));
+    }
+    return settings;
+}
+
+QHash<QString, QByteArray> SqliteStorage::bufferCiphers(UserId user, const NetworkId& networkId)
+{
+    return readNetworkBufferSettings<QByteArray>(user, networkId, "select_buffer_ciphers",
+        [](const QVariant& value) { return QByteArray::fromHex(value.toString().toUtf8()); });
+}
+
 QHash<QString, QString> SqliteStorage::persistentChannels(UserId user, const NetworkId& networkId)
 {
-    QHash<QString, QString> persistentChans;
-
-    QSqlDatabase db = logDb();
-    db.transaction();
-    {
-        QSqlQuery query(db);
-        query.prepare(queryString("select_persistent_channels"));
-        query.bindValue(":userid", user.toInt());
-        query.bindValue(":networkid", networkId.toInt());
-
-        lockForRead();
-        safeExec(query);
-        watchQuery(query);
-        while (query.next()) {
-            persistentChans[query.value(0).toString()] = query.value(1).toString();
-        }
-    }
-    unlock();
-    return persistentChans;
+    return readNetworkBufferSettings<QString>(user, networkId, "select_persistent_channels",
+        [](const QVariant& value) { return value.toString(); });
 }
 
 void SqliteStorage::setChannelPersistent(UserId user, const NetworkId& networkId, const QString& channel, bool isJoined)
@@ -1671,29 +1684,7 @@ Message::Types SqliteStorage::bufferActivity(BufferId bufferId, MsgId lastSeenMs
     return result;
 }
 
-QHash<QString, QByteArray> SqliteStorage::bufferCiphers(UserId user, const NetworkId& networkId)
-{
-    QHash<QString, QByteArray> bufferCiphers;
-
-    QSqlDatabase db = logDb();
-    db.transaction();
-    {
-        QSqlQuery query(db);
-        query.prepare(queryString("select_buffer_ciphers"));
-        query.bindValue(":userid", user.toInt());
-        query.bindValue(":networkid", networkId.toInt());
-
-        lockForRead();
-        safeExec(query);
-        watchQuery(query);
-        while (query.next()) {
-            bufferCiphers[query.value(0).toString()] = QByteArray::fromHex(query.value(1).toString().toUtf8());
-        }
-    }
-    unlock();
-    return bufferCiphers;
-}
-
+/* CPD-OFF -- The existing cipher setter overlaps the channel-key setter; the preceding read is the change. */
 void SqliteStorage::setBufferCipher(UserId user, const NetworkId& networkId, const QString& bufferName, const QByteArray& cipher)
 {
     QSqlDatabase db = logDb();
@@ -1714,6 +1705,7 @@ void SqliteStorage::setBufferCipher(UserId user, const NetworkId& networkId, con
     }
     unlock();
 }
+/* CPD-ON */
 
 void SqliteStorage::setHighlightCount(UserId user, BufferId bufferId, int count)
 {

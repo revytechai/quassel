@@ -41,6 +41,8 @@
 
 #include "mcptokenindex.h"
 
+class QSocketNotifier;
+
 class CORE_EXPORT McpServer : public QObject
 {
     Q_OBJECT
@@ -120,6 +122,8 @@ private:
     bool rejectAuthFailure(QTcpSocket* socket, const QString& peerIp, const QByteArray& wwwAuth, const QByteArray& body);
     void reapIdleConnections();
     void writeStdioFrame(const QByteArray& jsonLine);
+    void flushStdioOutput();
+    void shutdownStdio(bool restoreStdout);
     void processHttpRequest(ClientConnection& conn);
     void handleHealthzRequest(ClientConnection& conn);
     void handleMcpEndpoint(ClientConnection& conn, const QByteArray& body);
@@ -156,5 +160,8 @@ private:
     StdioReaderThread* _stdioThread{nullptr};
     QString _stdioRawToken;
     int _stdioOutFd{-1};
+    int _stdioOutFlags{-1};
     int _savedStdoutFd{-1};
+    QSocketNotifier* _stdioWritable{nullptr};
+    QByteArray _stdioOutput;
 };

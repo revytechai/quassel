@@ -901,12 +901,15 @@ bool PostgreSqlStorage::removeNetwork(UserId user, const NetworkId& networkId)
     query.bindValue(":userid", user.toInt());
     query.bindValue(":networkid", networkId.toInt());
     safeExec(query);
-    if (!watchQuery(query)) {
+    if (!watchQuery(query) || query.numRowsAffected() != 1) {
         db.rollback();
         return false;
     }
 
-    db.commit();
+    if (!db.commit()) {
+        db.rollback();
+        return false;
+    }
     return true;
 }
 
