@@ -1,0 +1,63 @@
+.Dd December 8, 2026
+.Dt QUASSELCORE-MCP 7
+.Os
+.Sh NAME
+.Nm quasselcore-mcp
+.Nd Model Context Protocol transports for Quassel Core
+.Sh DESCRIPTION
+Quassel Core exposes optional Model Context Protocol transports for a
+configured core.
+Use the client's MCP token settings to create a bearer credential with the
+scopes required by the client.
+.Sh HTTP
+Start
+.Ic quasselcore --mcp
+to enable the HTTP endpoint.
+By default it listens on the IPv4 and IPv6 loopback addresses on port 4243.
+Use
+.Fl -mcp-listen
+and
+.Fl -mcp-port
+to select addresses and a port.
+A non-loopback listener requires a valid TLS certificate and private key.
+Use
+.Fl -mcp-tls-cert
+and
+.Fl -mcp-tls-key
+to set their paths.
+.Pp
+Send JSON-RPC objects using
+.Ic POST /mcp
+with
+.Li "Content-Type: application/json"
+and an
+.Li Authorization
+header carrying the bearer credential.
+The maximum request body is 1 MiB.
+When an initialization response supplies an
+.Li Mcp-Session-Id
+header, include it in subsequent requests with the same credential.
+To close the session, send an authenticated
+.Ic DELETE /mcp
+with that header.
+The HTTP transport does not support an event stream.
+.Pp
+.Ic GET /healthz
+requires no credential.
+It returns HTTP 200 for a configured core or HTTP 503 otherwise.
+.Sh STANDARD INPUT AND OUTPUT
+On Linux, macOS, and
+.Fx ,
+.Ic quasselcore --mcp-stdio
+reads one JSON-RPC object per line from standard input.
+Responses are newline-delimited objects on standard output.
+Diagnostics go to standard error.
+The maximum input line is 1 MiB.
+.Pp
+Supply the bearer credential with
+.Fl -mcp-token-file
+or the
+.Ev QUASSEL_MCP_TOKEN
+environment variable.
+Keep the credential file readable only by the account running the client
+or core.

@@ -23,11 +23,12 @@
 #include "core-export.h"
 
 #include <memory>
-#include <optional>
 #include <vector>
 
 #include <QByteArray>
+#include <QElapsedTimer>
 #include <QHash>
+#include <QList>
 #include <QMap>
 #include <QObject>
 #include <QSslCertificate>
@@ -36,6 +37,7 @@
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QThread>
+#include <QTimer>
 
 #include "mcptokenindex.h"
 
@@ -51,17 +53,40 @@ public:
     void stopListening(const QString& msg = QString());
 
     bool startStdio();
+    bool startStdioWithFds(int inFd, int outFd, const QString& rawToken, bool redirectStdout = false);
     void stopStdio();
 
     bool isListening() const;
     quint16 port() const { return _port; }
     bool isTlsEnabled() const { return _useTls; }
+    int activeClientCount() const { return _clients.size(); }
+
+    static constexpr int kDefaultMaxConnections = 64;
+    static constexpr int kDefaultRequestTimeoutMs = 15000;
+    static constexpr int kMaxHeaderBytes = 16384;
+    static constexpr int kMaxBodyBytes = 1048576;
+    static constexpr int kDefaultAuthFailLimit = 10;
+    static constexpr int kDefaultAuthFailWindowMs = 60000;
+    static constexpr int kMaxTrackedAuthIps = 4096;
+    static constexpr int kMaxSessions = 1024;
+    static constexpr qint64 kSessionIdleTtlMs = 3600000;
+
+    void setMaxConnections(int maxConnections) { _maxConnections = maxConnections; }
+    void setRequestTimeoutMs(int timeoutMs);
+    void setAuthRateLimit(int maxFailures, int windowMs)
+    {
+        _authFailLimit = maxFailures;
+        _authFailWindowMs = windowMs;
+    }
+    void resetAuthRateLimits() { _authFailures.clear(); }
 
 private slots:
     void onNewConnection();
     void onReadyRead();
     void onSocketDisconnected();
+    void onSweepTimer();
     void onStdioLineReceived(const QByteArray& line);
+    void onStdioLineTooLarge();
 
 private:
     struct ClientConnection
@@ -69,16 +94,40 @@ private:
         QTcpSocket* socket{nullptr};
         QByteArray readBuffer;
         bool headersParsed{false};
+        bool responded{false};
         QString method;
         QString path;
         QString version;
         QMap<QString, QString> headers;
         int contentLength{0};
+        QElapsedTimer connectedAt;
+        QElapsedTimer lastActivity;
     };
 
+    struct McpSession
+    {
+        UserId userId;
+        QString tokenId;
+        qint64 lastUsedMs{0};
+    };
+
+    static QString generateSessionId();
+    QString createSession(const McpAuthContext& auth, qint64 nowMs);
+    bool validateAndTouchSession(const QString& sessionId, const McpAuthContext& auth, qint64 nowMs, bool removeOnMatch = false);
+    bool parseHttpHeaders(ClientConnection& conn, const QByteArray& headerBytes);
+    bool parseContentLengthHeader(ClientConnection& conn);
+    bool authenticateHttpRequest(ClientConnection& conn, McpAuthContext& outAuth);
+    bool rejectAuthFailure(QTcpSocket* socket, const QString& peerIp, const QByteArray& wwwAuth, const QByteArray& body);
+    void reapIdleConnections();
+    void writeStdioFrame(const QByteArray& jsonLine);
     void processHttpRequest(ClientConnection& conn);
     void handleHealthzRequest(ClientConnection& conn);
     void handleMcpEndpoint(ClientConnection& conn, const QByteArray& body);
+    void handleMcpPost(ClientConnection& conn, const McpAuthContext& auth, const QByteArray& body, const QString& reqSessionId, qint64 nowMs);
+    void handleMcpDelete(ClientConnection& conn, const McpAuthContext& auth, const QString& reqSessionId, qint64 nowMs);
+    static QString normalizePeerIp(const QHostAddress& addr);
+    bool isAuthRateLimited(const QString& peerIp, int* retryAfterSec = nullptr);
+    void recordAuthFailure(const QString& peerIp);
     static std::pair<QString, QString> resolveTlsPaths();
     void sendHttpResponse(QTcpSocket* socket, int statusCode, const QString& statusText,
                           const QByteArray& contentType, const QByteArray& body,
@@ -90,11 +139,22 @@ private:
     QSslCertificate _cert;
     QSslKey _key;
 
+    int _maxConnections{kDefaultMaxConnections};
+    int _requestTimeoutMs{kDefaultRequestTimeoutMs};
+    int _authFailLimit{kDefaultAuthFailLimit};
+    int _authFailWindowMs{kDefaultAuthFailWindowMs};
+
     std::vector<std::unique_ptr<QTcpServer>> _servers;
     QHash<QTcpSocket*, ClientConnection> _clients;
+    QTimer _sweepTimer;
+    QElapsedTimer _monotonicTimer;
+    QHash<QString, QList<qint64>> _authFailures;
+    QHash<QString, McpSession> _sessions;
 
     // Stdio support
     class StdioReaderThread;
     StdioReaderThread* _stdioThread{nullptr};
-    std::optional<McpAuthContext> _stdioAuth;
+    QString _stdioRawToken;
+    int _stdioOutFd{-1};
+    int _savedStdoutFd{-1};
 };

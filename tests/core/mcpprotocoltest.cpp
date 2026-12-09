@@ -41,6 +41,7 @@ private slots:
     void testCrlfAndNulRejection();
     void testTargetUserGate();
     void testConfirmationTokenWorkflow();
+    void testConfirmationTokenBoundToIssuingToken();
     void testNotificationsAndPing();
 
 private:
@@ -304,6 +305,38 @@ void McpProtocolTest::testConfirmationTokenWorkflow()
 
     // Replay attack with same token should fail
     resp = dispatcher.handleRequest(auth, req);
+    QCOMPARE(resp["error"].toObject()["code"].toInt(), McpDispatcher::ErrConfirmationRequired);
+}
+
+void McpProtocolTest::testConfirmationTokenBoundToIssuingToken()
+{
+    McpDispatcher dispatcher;
+    const auto issuer = makeAuthContext(true, McpTokenScope::Read | McpTokenScope::Write | McpTokenScope::Admin);
+    auto other = issuer;
+    other.tokenId = "tok2";
+    other.tokenPrefix = "qmcp_otherpfx";
+
+    QJsonObject req;
+    req["jsonrpc"] = "2.0";
+    req["id"] = 45;
+    req["method"] = "tools/call";
+    QJsonObject params;
+    params["name"] = "session_stop";
+    params["arguments"] = QJsonObject();
+    req["params"] = params;
+
+    QJsonObject resp = dispatcher.handleRequest(issuer, req);
+    QCOMPARE(resp["error"].toObject()["code"].toInt(), McpDispatcher::ErrConfirmationRequired);
+    const QString confirmToken = resp["error"].toObject()["data"].toObject()["confirmation_token"].toString();
+
+    QJsonObject args;
+    args["confirm"] = true;
+    args["confirmation_token"] = confirmToken;
+    params["arguments"] = args;
+    req["params"] = params;
+
+    // A different API token (same user) must not be able to spend it.
+    resp = dispatcher.handleRequest(other, req);
     QCOMPARE(resp["error"].toObject()["code"].toInt(), McpDispatcher::ErrConfirmationRequired);
 }
 

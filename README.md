@@ -43,6 +43,25 @@ On some systems, you may need to specify `--configdir`, e.g.
 To learn more, see [the Quassel project wiki](https://bugs.quassel-irc.org/projects/quassel-irc/wiki) for in-depth
 documentation.
 
+## Model Context Protocol
+
+Start a configured core with `quasselcore --mcp` to enable HTTP MCP.
+The default listeners are loopback addresses on port 4243. Use
+`--mcp-listen` and `--mcp-port` to change them. Non-loopback listeners
+require a valid TLS certificate and key.
+
+Send JSON-RPC requests with authenticated `POST /mcp`. If initialization
+returns an `Mcp-Session-Id` header, send it with subsequent requests and
+use authenticated `DELETE /mcp` to close the session. Sessions require
+the same bearer credential that created them. HTTP event streaming is
+unsupported. `GET /healthz` reports core readiness without credentials.
+
+On Linux, FreeBSD, and macOS, `quasselcore --mcp-stdio` accepts one
+newline-delimited JSON-RPC message per line, with a 1 MiB input limit.
+Provide the bearer credential with `--mcp-token-file` or
+`QUASSEL_MCP_TOKEN`. Protocol replies use stdout and diagnostics use
+stderr. See [quasselcore-mcp(7)](data/quasselcore-mcp.7) for details.
+
 ## Getting involved
 
 IRC is the preferred means of getting in touch with the developers.

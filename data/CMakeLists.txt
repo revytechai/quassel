@@ -35,3 +35,7 @@ if (BUILD_GUI)
         install(DIRECTORY scripts DESTINATION ${CMAKE_INSTALL_DATADIR}/quassel USE_SOURCE_PERMISSIONS)
     endif()
 endif()
+
+if (BUILD_CORE AND CMAKE_INSTALL_MANDIR AND NOT BUNDLE)
+    install(FILES quasselcore-mcp.7 DESTINATION "${CMAKE_INSTALL_MANDIR}/man7")
+endif()

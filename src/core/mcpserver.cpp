@@ -20,55 +20,299 @@
 
 #include "mcpserver.h"
 
+#include <algorithm>
 #include <cstdio>
+#include <cstring>
+
+#ifndef Q_OS_WIN
+#include <cerrno>
+#include <fcntl.h>
+#include <poll.h>
+#include <pthread.h>
+#include <signal.h>
+#include <unistd.h>
+#endif
 
 #include <QFile>
 #include <QHostAddress>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QPointer>
+#include <QRandomGenerator>
 #include <QSslServer>
-#include <QUuid>
 
 #include "core.h"
 #include "mcpdispatcher.h"
 #include "quassel.h"
+
+namespace {
+
+#ifndef Q_OS_WIN
+int dupWithCloexec(int fd)
+{
+    int newFd = ::fcntl(fd, F_DUPFD_CLOEXEC, 0);
+    if (newFd < 0 && errno == EINVAL) {
+        newFd = ::dup(fd);
+        if (newFd >= 0) {
+            ::fcntl(newFd, F_SETFD, FD_CLOEXEC);
+        }
+    }
+    return newFd;
+}
+
+bool writeStdioResponse(int fd, const QByteArray& frame)
+{
+    sigset_t blocked, previous, pending;
+    sigemptyset(&blocked);
+    sigaddset(&blocked, SIGPIPE);
+    if (pthread_sigmask(SIG_BLOCK, &blocked, &previous) != 0) {
+        return false;
+    }
+    if (sigpending(&pending) != 0) {
+        pthread_sigmask(SIG_SETMASK, &previous, nullptr);
+        return false;
+    }
+    const bool alreadyPending = sigismember(&pending, SIGPIPE) == 1;
+
+    qsizetype offset = 0;
+    while (offset < frame.size()) {
+        const ssize_t n = ::write(fd, frame.constData() + offset, static_cast<size_t>(frame.size() - offset));
+        if (n < 0 && errno == EINTR) {
+            continue;
+        }
+        if (n <= 0) {
+            // Consume only the SIGPIPE newly raised by this response.
+            if (n < 0 && errno == EPIPE && !alreadyPending && sigpending(&pending) == 0 && sigismember(&pending, SIGPIPE) == 1) {
+                int signal;
+                sigwait(&blocked, &signal);
+            }
+            break;
+        }
+        offset += n;
+    }
+
+    pthread_sigmask(SIG_SETMASK, &previous, nullptr);
+    return offset == frame.size();
+}
+#endif
+
+int findHeaderEnd(const QByteArray& buf, int* delimLen)
+{
+    const int crlfEnd = buf.indexOf("\r\n\r\n");
+    if (crlfEnd != -1) {
+        if (delimLen) {
+            *delimLen = 4;
+        }
+        return crlfEnd;
+    }
+    const int lfEnd = buf.indexOf("\n\n");
+    if (lfEnd != -1 && delimLen) {
+        *delimLen = 2;
+    }
+    return lfEnd;
+}
+
+} // namespace
 
 class McpServer::StdioReaderThread : public QThread
 {
     Q_OBJECT
 
 public:
-    explicit StdioReaderThread(QObject* parent = nullptr)
+    explicit StdioReaderThread(int inFd, QObject* parent = nullptr)
         : QThread(parent)
-    {}
+    {
+#ifndef Q_OS_WIN
+        _inFd = dupWithCloexec(inFd);
+        if (_inFd < 0 || ::pipe(_wakePipe) != 0) {
+            return;
+        }
+        for (const int fd : _wakePipe) {
+            const int flags = ::fcntl(fd, F_GETFL, 0);
+            if (flags < 0 || ::fcntl(fd, F_SETFD, FD_CLOEXEC) != 0 || ::fcntl(fd, F_SETFL, flags | O_NONBLOCK) != 0) {
+                return;
+            }
+        }
+#else
+        Q_UNUSED(inFd);
+#endif
+        _ready = true;
+    }
 
-    void stop()
+    ~StdioReaderThread() override
+    {
+#ifndef Q_OS_WIN
+        if (_inFd >= 0) {
+            ::close(_inFd);
+            _inFd = -1;
+        }
+        for (int i = 0; i < 2; ++i) {
+            if (_wakePipe[i] >= 0) {
+                ::close(_wakePipe[i]);
+                _wakePipe[i] = -1;
+            }
+        }
+#endif
+    }
+
+    bool isReady() const { return _ready; }
+
+    bool stop()
     {
         requestInterruption();
-        wait();
+#ifndef Q_OS_WIN
+        if (_wakePipe[1] >= 0) {
+            const char b = 1;
+            ssize_t result;
+            do {
+                result = ::write(_wakePipe[1], &b, 1);
+            } while (result < 0 && errno == EINTR);
+        }
+#endif
+        return wait(3000);
     }
 
 signals:
     void lineReceived(const QByteArray& line);
+    void lineTooLarge();
 
 protected:
     void run() override
     {
+#ifndef Q_OS_WIN
+        if (_inFd < 0 || _wakePipe[0] < 0) {
+            return;
+        }
+
+        while (!isInterruptionRequested()) {
+            struct pollfd fds[2];
+            fds[0] = {_inFd, POLLIN, 0};
+            fds[1] = {_wakePipe[0], POLLIN, 0};
+
+            const int rc = ::poll(fds, 2, -1);
+            if (rc < 0) {
+                if (errno == EINTR) {
+                    continue;
+                }
+                break;
+            }
+            if (isInterruptionRequested() || (fds[1].revents & POLLIN)) {
+                break;
+            }
+            if (fds[0].revents & POLLIN) {
+                if (!handleReadable()) {
+                    break;
+                }
+            }
+            else if (fds[0].revents & (POLLHUP | POLLERR | POLLNVAL)) {
+                flushPendingBuffer();
+                break;
+            }
+        }
+#else
         char buf[65536];
-        while (!isInterruptionRequested() && fgets(buf, sizeof(buf), stdin)) {
+        while (!isInterruptionRequested() && std::fgets(buf, sizeof(buf), stdin)) {
             emit lineReceived(QByteArray(buf));
         }
+#endif
     }
+
+private:
+#ifndef Q_OS_WIN
+    bool handleReadable()
+    {
+        char chunk[8192];
+        const ssize_t n = ::read(_inFd, chunk, sizeof(chunk));
+        if (n == 0) {
+            flushPendingBuffer();
+            return false;
+        }
+        if (n < 0) {
+            return (errno == EINTR || errno == EAGAIN);
+        }
+        processChunk(chunk, static_cast<int>(n));
+        return true;
+    }
+
+    void flushPendingBuffer()
+    {
+        if (!_buffer.isEmpty() && !_oversized) {
+            if (_buffer.endsWith('\r')) {
+                _buffer.chop(1);
+            }
+            emit lineReceived(_buffer);
+            _buffer.clear();
+        }
+    }
+
+    void processChunk(const char* chunk, int total)
+    {
+        int pos = 0;
+        while (pos < total) {
+            const void* nlPtr = std::memchr(chunk + pos, '\n', static_cast<size_t>(total - pos));
+            if (_oversized) {
+                if (!nlPtr) {
+                    return;
+                }
+                pos = static_cast<int>(static_cast<const char*>(nlPtr) - chunk) + 1;
+                _oversized = false;
+                emit lineTooLarge();
+                continue;
+            }
+
+            const int segEnd = nlPtr ? static_cast<int>(static_cast<const char*>(nlPtr) - chunk) : total;
+            const int segLen = segEnd - pos;
+            if (_buffer.size() + segLen > McpServer::kMaxBodyBytes) {
+                _buffer.clear();
+                _oversized = !nlPtr;
+                if (nlPtr) {
+                    emit lineTooLarge();
+                    pos = segEnd + 1;
+                    continue;
+                }
+                return;
+            }
+
+            _buffer.append(chunk + pos, segLen);
+            if (!nlPtr) {
+                return;
+            }
+            if (_buffer.endsWith('\r')) {
+                _buffer.chop(1);
+            }
+            emit lineReceived(_buffer);
+            _buffer.clear();
+            pos = segEnd + 1;
+        }
+    }
+
+    int _inFd{-1};
+    int _wakePipe[2]{-1, -1};
+#endif
+    QByteArray _buffer;
+    bool _oversized{false};
+    bool _ready{false};
 };
 
 McpServer::McpServer(QObject* parent)
     : QObject(parent)
-{}
+{
+    _monotonicTimer.start();
+    connect(&_sweepTimer, &QTimer::timeout, this, &McpServer::onSweepTimer);
+}
 
 McpServer::~McpServer()
 {
     stopListening();
     stopStdio();
+}
+
+void McpServer::setRequestTimeoutMs(int timeoutMs)
+{
+    _requestTimeoutMs = timeoutMs;
+    if (_sweepTimer.isActive()) {
+        _sweepTimer.setInterval(std::clamp(_requestTimeoutMs / 4, 50, 1000));
+    }
 }
 
 bool McpServer::isListening() const
@@ -217,12 +461,17 @@ bool McpServer::startListening()
     if (!success) {
         qCritical() << "McpServer: Failed to bind to any configured listen interfaces.";
     }
+    else {
+        _sweepTimer.start(std::clamp(_requestTimeoutMs / 4, 50, 1000));
+    }
 
     return success;
 }
 
 void McpServer::stopListening(const QString& msg)
 {
+    _sweepTimer.stop();
+
     if (!_servers.empty()) {
         for (auto& s : _servers) {
             if (s && s->isListening()) {
@@ -238,13 +487,15 @@ void McpServer::stopListening(const QString& msg)
         }
     }
 
-    // Clean up active client sockets
-    for (auto it = _clients.begin(); it != _clients.end(); ++it) {
-        if (it.key()) {
-            it.key()->disconnectFromHost();
+    // Clean up active client sockets without mutating _clients during iteration
+    const auto sockets = _clients.keys();
+    _clients.clear();
+    _sessions.clear();
+    for (QTcpSocket* socket : sockets) {
+        if (socket) {
+            socket->disconnectFromHost();
         }
     }
-    _clients.clear();
 }
 
 void McpServer::onNewConnection()
@@ -263,13 +514,23 @@ void McpServer::onNewConnection()
         // Verify non-loopback connections are not plaintext
         if (!_useTls && !socket->peerAddress().isLoopback()) {
             qWarning() << "McpServer: Rejecting non-loopback connection from" << socket->peerAddress().toString() << "on plaintext listener.";
+            connect(socket, &QAbstractSocket::disconnected, socket, &QObject::deleteLater);
             sendHttpResponse(socket, 403, "Forbidden", "application/json",
                              "{\"error\":\"Forbidden: Plaintext MCP access is restricted to loopback addresses.\"}");
             continue;
         }
 
+        if (_maxConnections > 0 && _clients.size() >= _maxConnections) {
+            connect(socket, &QAbstractSocket::disconnected, socket, &QObject::deleteLater);
+            sendHttpResponse(socket, 503, "Service Unavailable", "application/json",
+                             "{\"error\":\"Service Unavailable: Too many concurrent connections.\"}");
+            continue;
+        }
+
         ClientConnection conn;
         conn.socket = socket;
+        conn.connectedAt.start();
+        conn.lastActivity.start();
         _clients.insert(socket, conn);
 
         connect(socket, &QIODevice::readyRead, this, &McpServer::onReadyRead);
@@ -286,82 +547,213 @@ void McpServer::onSocketDisconnected()
     }
 }
 
-void McpServer::onReadyRead()
+void McpServer::reapIdleConnections()
 {
-    auto* socket = qobject_cast<QTcpSocket*>(sender());
-    if (!socket || !_clients.contains(socket)) {
+    if (_requestTimeoutMs <= 0) {
         return;
     }
 
-    ClientConnection& conn = _clients[socket];
+    QList<QTcpSocket*> timedOut;
+    QList<QTcpSocket*> staleAnswered;
+    for (auto it = _clients.begin(); it != _clients.end(); ++it) {
+        ClientConnection& conn = it.value();
+        if (!conn.responded) {
+            const bool headerTimedOut = !conn.headersParsed && conn.connectedAt.elapsed() >= _requestTimeoutMs;
+            const bool bodyTimedOut = conn.headersParsed && conn.lastActivity.elapsed() >= _requestTimeoutMs;
+            if (headerTimedOut || bodyTimedOut) {
+                conn.responded = true;
+                conn.lastActivity.restart();
+                timedOut.append(it.key());
+            }
+        }
+        else if (conn.lastActivity.elapsed() >= _requestTimeoutMs) {
+            staleAnswered.append(it.key());
+        }
+    }
+
+    for (QTcpSocket* socket : timedOut) {
+        sendHttpResponse(socket, 408, "Request Timeout", "application/json",
+                         "{\"error\":\"Request Timeout: Client did not complete request in time.\"}");
+    }
+    for (QTcpSocket* socket : staleAnswered) {
+        if (socket) {
+            socket->abort();
+        }
+    }
+}
+
+void McpServer::onSweepTimer()
+{
+    reapIdleConnections();
+
+    if (_authFailWindowMs > 0 && !_authFailures.isEmpty()) {
+        const qint64 cutoff = _monotonicTimer.elapsed() - _authFailWindowMs;
+        for (auto it = _authFailures.begin(); it != _authFailures.end(); ) {
+            auto& list = it.value();
+            while (!list.isEmpty() && list.first() <= cutoff) {
+                list.removeFirst();
+            }
+            if (list.isEmpty()) {
+                it = _authFailures.erase(it);
+            }
+            else {
+                ++it;
+            }
+        }
+    }
+
+    if (!_sessions.isEmpty()) {
+        const qint64 nowMs = _monotonicTimer.elapsed();
+        for (auto it = _sessions.begin(); it != _sessions.end(); ) {
+            if ((nowMs - it.value().lastUsedMs) > kSessionIdleTtlMs) {
+                it = _sessions.erase(it);
+            }
+            else {
+                ++it;
+            }
+        }
+    }
+}
+
+bool McpServer::parseContentLengthHeader(ClientConnection& conn)
+{
+    if (!conn.socket) {
+        return false;
+    }
+    if (!conn.headers.contains(QStringLiteral("content-length"))) {
+        return true;
+    }
+
+    const QString rawCl = conn.headers.value(QStringLiteral("content-length"));
+    const bool allDigits = !rawCl.isEmpty() && std::all_of(rawCl.cbegin(), rawCl.cend(), [](const QChar& ch) {
+        return ch >= QLatin1Char('0') && ch <= QLatin1Char('9');
+    });
+    bool ok = false;
+    const qint64 len = allDigits ? rawCl.toLongLong(&ok) : -1;
+    if (!allDigits || !ok || len < 0) {
+        conn.responded = true;
+        sendHttpResponse(conn.socket, 400, "Bad Request", "application/json",
+                         "{\"error\":\"Bad Request: Invalid Content-Length header.\"}");
+        return false;
+    }
+    if (len > kMaxBodyBytes) {
+        conn.responded = true;
+        sendHttpResponse(conn.socket, 413, "Payload Too Large", "application/json",
+                         "{\"error\":\"Payload Too Large: Maximum allowed body size is 1 MiB.\"}");
+        return false;
+    }
+    conn.contentLength = static_cast<int>(len);
+    return true;
+}
+
+bool McpServer::parseHttpHeaders(ClientConnection& conn, const QByteArray& headerBytes)
+{
+    if (!conn.socket) {
+        return false;
+    }
+    const QList<QByteArray> lines = headerBytes.split('\n');
+    if (lines.isEmpty()) {
+        conn.responded = true;
+        sendHttpResponse(conn.socket, 400, "Bad Request", "text/plain", "Malformed request line");
+        return false;
+    }
+
+    const QList<QByteArray> parts = lines.first().trimmed().split(' ');
+    if (parts.size() < 2) {
+        conn.responded = true;
+        sendHttpResponse(conn.socket, 400, "Bad Request", "text/plain", "Malformed HTTP request line");
+        return false;
+    }
+
+    conn.method = QString::fromUtf8(parts[0]).toUpper();
+    conn.path = QString::fromUtf8(parts[1]);
+    conn.version = (parts.size() >= 3) ? QString::fromUtf8(parts[2]) : QStringLiteral("HTTP/1.1");
+
+    for (int i = 1; i < lines.size(); ++i) {
+        const QByteArray line = lines[i].trimmed();
+        const int colon = line.indexOf(':');
+        if (colon <= 0) {
+            continue;
+        }
+        const QString name = QString::fromUtf8(line.left(colon).trimmed().toLower());
+        const QString val = QString::fromUtf8(line.mid(colon + 1).trimmed());
+        if (name == QLatin1String("content-length") && conn.headers.contains(name)) {
+            conn.responded = true;
+            sendHttpResponse(conn.socket, 400, "Bad Request", "application/json",
+                             "{\"error\":\"Bad Request: Duplicate Content-Length header.\"}");
+            return false;
+        }
+        conn.headers.insert(name, val);
+    }
+
+    if (conn.headers.contains(QStringLiteral("transfer-encoding"))) {
+        conn.responded = true;
+        sendHttpResponse(conn.socket, 501, "Not Implemented", "application/json",
+                         "{\"error\":\"Not Implemented: Transfer-Encoding is not supported.\"}");
+        return false;
+    }
+
+    if (!parseContentLengthHeader(conn)) {
+        return false;
+    }
+
+    conn.headersParsed = true;
+    return true;
+}
+
+void McpServer::onReadyRead()
+{
+    auto* socket = qobject_cast<QTcpSocket*>(sender());
+    if (!socket) {
+        return;
+    }
+    auto it = _clients.find(socket);
+    if (it == _clients.end()) {
+        return;
+    }
+
+    ClientConnection& conn = it.value();
+    if (conn.responded) {
+        return;
+    }
+
+    conn.lastActivity.restart();
     conn.readBuffer.append(socket->readAll());
 
-    // Enforce 1 MiB payload limit
-    if (conn.readBuffer.size() > 1048576) {
+    if (!conn.headersParsed) {
+        int delimLen = 0;
+        const int endPos = findHeaderEnd(conn.readBuffer, &delimLen);
+        if (endPos == -1) {
+            if (conn.readBuffer.size() > kMaxHeaderBytes) {
+                conn.responded = true;
+                sendHttpResponse(socket, 431, "Request Header Fields Too Large", "text/plain", "Headers Too Large");
+            }
+            return;
+        }
+        if (endPos > kMaxHeaderBytes) {
+            conn.responded = true;
+            sendHttpResponse(socket, 431, "Request Header Fields Too Large", "text/plain", "Headers Too Large");
+            return;
+        }
+
+        const QByteArray headerBytes = conn.readBuffer.left(endPos);
+        conn.readBuffer.remove(0, endPos + delimLen);
+        if (!parseHttpHeaders(conn, headerBytes)) {
+            return;
+        }
+    }
+
+    if (conn.readBuffer.size() > kMaxBodyBytes) {
+        conn.responded = true;
         sendHttpResponse(socket, 413, "Payload Too Large", "application/json",
                          "{\"error\":\"Payload Too Large: Maximum allowed body size is 1 MiB.\"}");
         return;
     }
 
-    // Parse HTTP headers if not already done
-    if (!conn.headersParsed) {
-        const int headerEnd = conn.readBuffer.indexOf("\r\n\r\n");
-        if (headerEnd == -1) {
-            // Check for \n\n fallback
-            const int lfEnd = conn.readBuffer.indexOf("\n\n");
-            if (lfEnd == -1) {
-                if (conn.readBuffer.size() > 16384) {
-                    sendHttpResponse(socket, 431, "Request Header Fields Too Large", "text/plain", "Headers Too Large");
-                }
-                return; // Wait for full headers
-            }
-        }
-
-        const int endPos = (conn.readBuffer.indexOf("\r\n\r\n") != -1) ? conn.readBuffer.indexOf("\r\n\r\n") : conn.readBuffer.indexOf("\n\n");
-        const int delimLen = (conn.readBuffer.indexOf("\r\n\r\n") != -1) ? 4 : 2;
-
-        const QByteArray headerBytes = conn.readBuffer.left(endPos);
-        conn.readBuffer.remove(0, endPos + delimLen);
-
-        const QList<QByteArray> lines = headerBytes.split('\n');
-        if (lines.isEmpty()) {
-            sendHttpResponse(socket, 400, "Bad Request", "text/plain", "Malformed request line");
-            return;
-        }
-
-        // Parse Request-Line: METHOD PATH VERSION
-        const QByteArray reqLine = lines.first().trimmed();
-        const QList<QByteArray> parts = reqLine.split(' ');
-        if (parts.size() < 2) {
-            sendHttpResponse(socket, 400, "Bad Request", "text/plain", "Malformed HTTP request line");
-            return;
-        }
-
-        conn.method = QString::fromUtf8(parts[0]).toUpper();
-        conn.path = QString::fromUtf8(parts[1]);
-        conn.version = (parts.size() >= 3) ? QString::fromUtf8(parts[2]) : QStringLiteral("HTTP/1.1");
-
-        // Parse Headers
-        for (int i = 1; i < lines.size(); ++i) {
-            const QByteArray line = lines[i].trimmed();
-            if (line.isEmpty()) continue;
-            const int colon = line.indexOf(':');
-            if (colon > 0) {
-                const QString name = QString::fromUtf8(line.left(colon).trimmed().toLower());
-                const QString val = QString::fromUtf8(line.mid(colon + 1).trimmed());
-                conn.headers.insert(name, val);
-            }
-        }
-
-        conn.contentLength = conn.headers.value("content-length").toInt();
-        conn.headersParsed = true;
-    }
-
-    // Check if full body is received
-    if (conn.headersParsed) {
-        if (conn.readBuffer.size() >= conn.contentLength) {
-            processHttpRequest(conn);
-        }
+    if (conn.headersParsed && conn.readBuffer.size() >= conn.contentLength) {
+        conn.responded = true;
+        conn.lastActivity.restart();
+        processHttpRequest(conn);
     }
 }
 
@@ -381,90 +773,270 @@ void McpServer::handleHealthzRequest(ClientConnection& conn)
     }
 }
 
-void McpServer::handleMcpEndpoint(ClientConnection& conn, const QByteArray& body)
+QString McpServer::normalizePeerIp(const QHostAddress& addr)
+{
+    bool ok = false;
+    const quint32 v4 = addr.toIPv4Address(&ok);
+    return ok ? QHostAddress(v4).toString() : addr.toString();
+}
+
+bool McpServer::isAuthRateLimited(const QString& peerIp, int* retryAfterSec)
+{
+    if (_authFailLimit <= 0 || _authFailWindowMs <= 0) {
+        return false;
+    }
+
+    auto it = _authFailures.find(peerIp);
+    if (it == _authFailures.end()) {
+        return false;
+    }
+
+    const qint64 nowMs = _monotonicTimer.elapsed();
+    const qint64 cutoff = nowMs - _authFailWindowMs;
+    auto& list = it.value();
+    while (!list.isEmpty() && list.first() <= cutoff) {
+        list.removeFirst();
+    }
+
+    if (list.isEmpty()) {
+        _authFailures.erase(it);
+        return false;
+    }
+
+    if (list.size() >= _authFailLimit) {
+        if (retryAfterSec) {
+            const qint64 remMs = _authFailWindowMs - (nowMs - list.first());
+            *retryAfterSec = static_cast<int>(std::max<qint64>(1, (remMs + 999) / 1000));
+        }
+        return true;
+    }
+    return false;
+}
+
+void McpServer::recordAuthFailure(const QString& peerIp)
+{
+    if (_authFailLimit <= 0 || _authFailWindowMs <= 0) {
+        return;
+    }
+
+    const qint64 nowMs = _monotonicTimer.elapsed();
+    const qint64 cutoff = nowMs - _authFailWindowMs;
+
+    if (!_authFailures.contains(peerIp) && _authFailures.size() >= kMaxTrackedAuthIps) {
+        // Evict stale entries first; if still full, drop the entry with the oldest activity.
+        QString oldestKey;
+        qint64 oldestTs = nowMs + 1;
+        for (auto it = _authFailures.begin(); it != _authFailures.end(); ) {
+            auto& list = it.value();
+            while (!list.isEmpty() && list.first() <= cutoff) {
+                list.removeFirst();
+            }
+            if (list.isEmpty()) {
+                it = _authFailures.erase(it);
+            }
+            else {
+                if (list.last() < oldestTs) {
+                    oldestTs = list.last();
+                    oldestKey = it.key();
+                }
+                ++it;
+            }
+        }
+        if (_authFailures.size() >= kMaxTrackedAuthIps && !oldestKey.isEmpty()) {
+            _authFailures.remove(oldestKey);
+        }
+    }
+
+    auto& list = _authFailures[peerIp];
+    while (!list.isEmpty() && list.first() <= cutoff) {
+        list.removeFirst();
+    }
+    list.append(nowMs);
+}
+
+QString McpServer::generateSessionId()
+{
+    quint32 words[4];
+    QRandomGenerator::system()->fillRange(words);
+    const QByteArray bytes(reinterpret_cast<const char*>(words), sizeof(words));
+    return QString::fromLatin1(bytes.toHex());
+}
+
+bool McpServer::validateAndTouchSession(const QString& sessionId, const McpAuthContext& auth, qint64 nowMs, bool removeOnMatch)
+{
+    auto it = _sessions.find(sessionId);
+    if (it == _sessions.end()) {
+        return false;
+    }
+    if ((nowMs - it.value().lastUsedMs) > kSessionIdleTtlMs) {
+        _sessions.erase(it);
+        return false;
+    }
+    if (it.value().userId != auth.userId || it.value().tokenId != auth.tokenId) {
+        return false;
+    }
+    if (removeOnMatch) {
+        _sessions.erase(it);
+    }
+    else {
+        it.value().lastUsedMs = nowMs;
+    }
+    return true;
+}
+
+QString McpServer::createSession(const McpAuthContext& auth, qint64 nowMs)
+{
+    if (_sessions.size() >= kMaxSessions) {
+        QString oldestSid;
+        qint64 oldestTs = nowMs + 1;
+        for (auto it = _sessions.begin(); it != _sessions.end(); ) {
+            if ((nowMs - it.value().lastUsedMs) > kSessionIdleTtlMs) {
+                it = _sessions.erase(it);
+            }
+            else {
+                if (it.value().lastUsedMs < oldestTs) {
+                    oldestTs = it.value().lastUsedMs;
+                    oldestSid = it.key();
+                }
+                ++it;
+            }
+        }
+        if (_sessions.size() >= kMaxSessions && !oldestSid.isEmpty()) {
+            _sessions.remove(oldestSid);
+        }
+    }
+    const QString sid = generateSessionId();
+    _sessions.insert(sid, McpSession{auth.userId, auth.tokenId, nowMs});
+    return sid;
+}
+
+bool McpServer::rejectAuthFailure(QTcpSocket* socket, const QString& peerIp, const QByteArray& wwwAuth, const QByteArray& body)
+{
+    int retryAfterSec = 1;
+    if (isAuthRateLimited(peerIp, &retryAfterSec)) {
+        QMap<QByteArray, QByteArray> extra;
+        extra["Retry-After"] = QByteArray::number(retryAfterSec);
+        sendHttpResponse(socket, 429, "Too Many Requests", "application/json",
+                         "{\"error\":\"Too Many Requests: Authentication failure rate limit exceeded.\"}", extra);
+        return false;
+    }
+
+    recordAuthFailure(peerIp);
+    QMap<QByteArray, QByteArray> extra;
+    extra["WWW-Authenticate"] = wwwAuth;
+    sendHttpResponse(socket, 401, "Unauthorized", "application/json", body, extra);
+    return false;
+}
+
+bool McpServer::authenticateHttpRequest(ClientConnection& conn, McpAuthContext& outAuth)
 {
     QTcpSocket* socket = conn.socket;
+    const QString peerIp = normalizePeerIp(socket->peerAddress());
     const QString authHeader = conn.headers.value("authorization");
+
     if (!authHeader.startsWith(QLatin1String("Bearer "), Qt::CaseInsensitive)) {
-        QMap<QByteArray, QByteArray> extra;
-        extra["WWW-Authenticate"] = "Bearer realm=\"Quassel MCP\"";
-        sendHttpResponse(socket, 401, "Unauthorized", "application/json",
-                         "{\"error\":\"Unauthorized: Missing or invalid Authorization Bearer header\"}", extra);
-        return;
+        return rejectAuthFailure(socket, peerIp, "Bearer realm=\"Quassel MCP\"",
+                                 "{\"error\":\"Unauthorized: Missing or invalid Authorization Bearer header\"}");
+    }
+
+    if (!Core::instanceOrNull() || !Core::instanceOrNull()->mcpTokenIndex()) {
+        sendHttpResponse(socket, 500, "Internal Server Error", "application/json", "{\"error\":\"Core token index unavailable\"}");
+        return false;
     }
 
     const QString rawToken = authHeader.mid(7).trimmed();
-    if (!Core::instanceOrNull() || !Core::instanceOrNull()->mcpTokenIndex()) {
-        sendHttpResponse(socket, 500, "Internal Server Error", "application/json", "{\"error\":\"Core token index unavailable\"}");
-        return;
-    }
-
     auto authOpt = Core::instanceOrNull()->mcpTokenIndex()->authenticate(rawToken);
-    if (!authOpt.has_value()) {
-        QMap<QByteArray, QByteArray> extra;
-        extra["WWW-Authenticate"] = "Bearer error=\"invalid_token\"";
-        sendHttpResponse(socket, 401, "Unauthorized", "application/json",
-                         "{\"error\":\"Unauthorized: Bearer token rejected or expired\"}", extra);
+    if (authOpt.has_value()) {
+        outAuth = authOpt.value();
+        return true;
+    }
+
+    return rejectAuthFailure(socket, peerIp, "Bearer error=\"invalid_token\"",
+                             "{\"error\":\"Unauthorized: Bearer token rejected or expired\"}");
+}
+
+void McpServer::handleMcpPost(ClientConnection& conn, const McpAuthContext& auth, const QByteArray& body, const QString& reqSessionId, qint64 nowMs)
+{
+    QTcpSocket* socket = conn.socket;
+    QJsonParseError parseErr;
+    const QJsonDocument doc = QJsonDocument::fromJson(body, &parseErr);
+    if (parseErr.error != QJsonParseError::NoError || !doc.isObject()) {
+        const QJsonObject errObj = McpDispatcher::makeError(QJsonValue::Null, McpDispatcher::ErrParseError, "Parse error: Invalid JSON-RPC payload.");
+        sendHttpResponse(socket, 200, "OK", "application/json", QJsonDocument(errObj).toJson(QJsonDocument::Compact));
         return;
     }
 
-    const McpAuthContext auth = authOpt.value();
+    if (!reqSessionId.isEmpty() && !validateAndTouchSession(reqSessionId, auth, nowMs)) {
+        sendHttpResponse(socket, 404, "Not Found", "application/json",
+                         "{\"error\":\"Not Found: Unknown or terminated MCP session.\"}");
+        return;
+    }
+
+    const bool isInit = (doc.object().value("method").toString() == QLatin1String("initialize"));
+    bool isNotification = false;
+    const QJsonObject resObj = McpDispatcher::instance()->handleRequest(auth, doc.object(), &isNotification);
+
+    if (isNotification) {
+        QMap<QByteArray, QByteArray> extra;
+        if (!reqSessionId.isEmpty()) {
+            extra["Mcp-Session-Id"] = reqSessionId.toUtf8();
+        }
+        sendHttpResponse(socket, 202, "Accepted", "", "", extra);
+        return;
+    }
+
+    QString respSessionId = reqSessionId;
+    if (respSessionId.isEmpty() && isInit && !resObj.contains(QStringLiteral("error"))) {
+        respSessionId = createSession(auth, nowMs);
+    }
+
+    QMap<QByteArray, QByteArray> extra;
+    if (!respSessionId.isEmpty()) {
+        extra["Mcp-Session-Id"] = respSessionId.toUtf8();
+    }
+
+    sendHttpResponse(socket, 200, "OK", "application/json", QJsonDocument(resObj).toJson(QJsonDocument::Compact), extra);
+}
+
+void McpServer::handleMcpDelete(ClientConnection& conn, const McpAuthContext& auth, const QString& reqSessionId, qint64 nowMs)
+{
+    QTcpSocket* socket = conn.socket;
+    if (reqSessionId.isEmpty()) {
+        sendHttpResponse(socket, 400, "Bad Request", "application/json",
+                         "{\"error\":\"Bad Request: Mcp-Session-Id header is required.\"}");
+        return;
+    }
+    if (!validateAndTouchSession(reqSessionId, auth, nowMs, /*removeOnMatch=*/true)) {
+        sendHttpResponse(socket, 404, "Not Found", "application/json",
+                         "{\"error\":\"Not Found: Unknown or terminated MCP session.\"}");
+        return;
+    }
+    sendHttpResponse(socket, 204, "No Content", "", "");
+}
+
+void McpServer::handleMcpEndpoint(ClientConnection& conn, const QByteArray& body)
+{
+    McpAuthContext auth;
+    if (!authenticateHttpRequest(conn, auth)) {
+        return;
+    }
+
+    const QString reqSessionId = conn.headers.value(QStringLiteral("mcp-session-id")).trimmed();
+    const qint64 nowMs = _monotonicTimer.elapsed();
 
     if (conn.method == "POST") {
-        QJsonParseError parseErr;
-        const QJsonDocument doc = QJsonDocument::fromJson(body, &parseErr);
-        if (parseErr.error != QJsonParseError::NoError || !doc.isObject()) {
-            const QJsonObject errObj = McpDispatcher::makeError(QJsonValue::Null, McpDispatcher::ErrParseError, "Parse error: Invalid JSON-RPC payload.");
-            const QByteArray resBytes = QJsonDocument(errObj).toJson(QJsonDocument::Compact);
-            sendHttpResponse(socket, 200, "OK", "application/json", resBytes);
-            return;
-        }
-
-        bool isNotification = false;
-        const QJsonObject resObj = McpDispatcher::instance()->handleRequest(auth, doc.object(), &isNotification);
-
-        if (isNotification) {
-            sendHttpResponse(socket, 202, "Accepted", "", "");
-            return;
-        }
-
-        const QByteArray resBytes = QJsonDocument(resObj).toJson(QJsonDocument::Compact);
-        QString sessionId = conn.headers.value("mcp-session-id");
-        if (sessionId.isEmpty() && doc.object().value("method").toString() == "initialize") {
-            sessionId = QUuid::createUuid().toString(QUuid::WithoutBraces);
-        }
-
-        QMap<QByteArray, QByteArray> extra;
-        if (!sessionId.isEmpty()) {
-            extra["Mcp-Session-Id"] = sessionId.toUtf8();
-        }
-
-        sendHttpResponse(socket, 200, "OK", "application/json", resBytes, extra);
-        return;
-    }
-
-    if (conn.method == "GET") {
-        const QString acceptHeader = conn.headers.value("accept");
-        if (acceptHeader.contains(QLatin1String("text/event-stream"), Qt::CaseInsensitive)) {
-            // Server-Sent Events (SSE) mode
-            const QByteArray sseHead = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: keep-alive\r\n\r\n";
-            socket->write(sseHead);
-            return; // Keep connection open
-        }
-        QMap<QByteArray, QByteArray> extra;
-        extra["Allow"] = "POST, GET, DELETE";
-        sendHttpResponse(socket, 405, "Method Not Allowed", "text/plain", "Method Not Allowed", extra);
+        handleMcpPost(conn, auth, body, reqSessionId, nowMs);
         return;
     }
 
     if (conn.method == "DELETE") {
-        sendHttpResponse(socket, 204, "No Content", "", "");
+        handleMcpDelete(conn, auth, reqSessionId, nowMs);
         return;
     }
 
     QMap<QByteArray, QByteArray> extra;
-    extra["Allow"] = "POST, GET, DELETE";
-    sendHttpResponse(socket, 405, "Method Not Allowed", "text/plain", "Method Not Allowed", extra);
+    extra["Allow"] = "POST, DELETE";
+    sendHttpResponse(conn.socket, 405, "Method Not Allowed", "text/plain", "Method Not Allowed", extra);
 }
 
 void McpServer::processHttpRequest(ClientConnection& conn)
@@ -514,8 +1086,6 @@ void McpServer::sendHttpResponse(QTcpSocket* socket, int statusCode, const QStri
 // Stdio Transport
 bool McpServer::startStdio()
 {
-    stopStdio();
-
     QString token;
     const QString tokenFile = Quassel::optionValue("mcp-token-file");
     if (!tokenFile.isEmpty() && QFile::exists(tokenFile)) {
@@ -531,64 +1101,173 @@ bool McpServer::startStdio()
     }
 
     if (token.isEmpty()) {
-        fprintf(stderr, "McpServer stdio: Bearer token must be supplied via QUASSEL_MCP_TOKEN or --mcp-token-file.\n");
+        std::fprintf(stderr, "McpServer stdio: Bearer token must be supplied via QUASSEL_MCP_TOKEN or --mcp-token-file.\n");
+        return false;
+    }
+
+#ifndef Q_OS_WIN
+    return startStdioWithFds(STDIN_FILENO, STDOUT_FILENO, token, /*redirectStdout=*/true);
+#else
+    return startStdioWithFds(0, 1, token, /*redirectStdout=*/false);
+#endif
+}
+
+bool McpServer::startStdioWithFds(int inFd, int outFd, const QString& rawToken, bool redirectStdout)
+{
+    stopStdio();
+
+    const QString cleanToken = rawToken.trimmed();
+    if (cleanToken.isEmpty()) {
+        std::fprintf(stderr, "McpServer stdio: Bearer token must not be empty.\n");
         return false;
     }
 
     if (!Core::instanceOrNull() || !Core::instanceOrNull()->mcpTokenIndex()) {
-        fprintf(stderr, "McpServer stdio: Core token index unavailable.\n");
+        std::fprintf(stderr, "McpServer stdio: Core token index unavailable.\n");
         return false;
     }
 
-    auto authOpt = Core::instanceOrNull()->mcpTokenIndex()->authenticate(token);
+    auto authOpt = Core::instanceOrNull()->mcpTokenIndex()->authenticate(cleanToken);
     if (!authOpt.has_value()) {
-        fprintf(stderr, "McpServer stdio: Provided bearer token failed authentication.\n");
+        std::fprintf(stderr, "McpServer stdio: Provided bearer token failed authentication.\n");
         return false;
     }
 
-    _stdioAuth = authOpt.value();
-    _stdioThread = new StdioReaderThread(this);
-    connect(_stdioThread, &StdioReaderThread::lineReceived, this, &McpServer::onStdioLineReceived);
+    auto reader = std::make_unique<StdioReaderThread>(inFd);
+    if (!reader->isReady()) {
+        std::fprintf(stderr, "McpServer stdio: Failed to initialize input descriptors.\n");
+        return false;
+    }
+
+#ifndef Q_OS_WIN
+    _stdioOutFd = dupWithCloexec(outFd);
+    if (_stdioOutFd < 0) {
+        std::fprintf(stderr, "McpServer stdio: Failed to duplicate output descriptor.\n");
+        return false;
+    }
+    if (redirectStdout) {
+        std::fflush(stdout);
+        _savedStdoutFd = dupWithCloexec(STDOUT_FILENO);
+        if (_savedStdoutFd < 0 || ::dup2(STDERR_FILENO, STDOUT_FILENO) < 0) {
+            std::fprintf(stderr, "McpServer stdio: Failed to redirect stdout to stderr.\n");
+            stopStdio();
+            return false;
+        }
+    }
+#else
+    Q_UNUSED(outFd);
+    Q_UNUSED(redirectStdout);
+#endif
+
+    _stdioRawToken = cleanToken;
+    _stdioThread = reader.release();
+    const QPointer<StdioReaderThread> activeReader(_stdioThread);
+    connect(_stdioThread, &StdioReaderThread::lineReceived, this, [this, activeReader](const QByteArray& line) {
+        if (activeReader && activeReader.data() == _stdioThread) {
+            onStdioLineReceived(line);
+        }
+    });
+    connect(_stdioThread, &StdioReaderThread::lineTooLarge, this, [this, activeReader] {
+        if (activeReader && activeReader.data() == _stdioThread) {
+            onStdioLineTooLarge();
+        }
+    });
     _stdioThread->start();
 
-    qInfo() << "McpServer: Started stdio JSON-RPC transport for user" << _stdioAuth->username;
+    qInfo() << "McpServer: Started stdio JSON-RPC transport for user" << authOpt->username;
     return true;
 }
 
 void McpServer::stopStdio()
 {
     if (_stdioThread) {
-        _stdioThread->stop();
-        delete _stdioThread;
+        StdioReaderThread* reader = _stdioThread;
         _stdioThread = nullptr;
+        reader->disconnect(this);
+        connect(reader, &QThread::finished, reader, &QObject::deleteLater);
+        if (reader->stop()) {
+            delete reader;
+        }
+        else {
+            qWarning() << "McpServer::stopStdio: stdio reader thread did not exit in time; deferring deletion";
+        }
     }
-    _stdioAuth.reset();
+#ifndef Q_OS_WIN
+    if (_savedStdoutFd >= 0) {
+        std::fflush(stdout);
+        ::dup2(_savedStdoutFd, STDOUT_FILENO);
+        ::close(_savedStdoutFd);
+        _savedStdoutFd = -1;
+    }
+    if (_stdioOutFd >= 0) {
+        ::close(_stdioOutFd);
+        _stdioOutFd = -1;
+    }
+#endif
+    _stdioRawToken.clear();
+}
+
+void McpServer::writeStdioFrame(const QByteArray& jsonLine)
+{
+    const QByteArray frame = jsonLine + '\n';
+#ifndef Q_OS_WIN
+    if (_stdioOutFd >= 0) {
+        if (!writeStdioResponse(_stdioOutFd, frame)) {
+            stopStdio();
+        }
+        return;
+    }
+#endif
+    std::fwrite(frame.constData(), 1, static_cast<size_t>(frame.size()), stdout);
+    std::fflush(stdout);
+}
+
+void McpServer::onStdioLineTooLarge()
+{
+    const QJsonObject errObj = McpDispatcher::makeError(QJsonValue::Null, McpDispatcher::ErrInvalidRequest,
+                                                        "Invalid Request: Stdio frame exceeds maximum 1 MiB line size.");
+    writeStdioFrame(QJsonDocument(errObj).toJson(QJsonDocument::Compact));
 }
 
 void McpServer::onStdioLineReceived(const QByteArray& line)
 {
     const QByteArray trimmed = line.trimmed();
-    if (trimmed.isEmpty() || !_stdioAuth.has_value()) {
+    if (trimmed.isEmpty() || _stdioRawToken.isEmpty()) {
         return;
     }
 
     QJsonParseError parseErr;
     const QJsonDocument doc = QJsonDocument::fromJson(trimmed, &parseErr);
+    const QJsonValue reqId = (parseErr.error == QJsonParseError::NoError && doc.isObject())
+        ? doc.object().value("id")
+        : QJsonValue::Null;
+
+    if (!Core::instanceOrNull() || !Core::instanceOrNull()->mcpTokenIndex()) {
+        const QJsonObject errObj = McpDispatcher::makeError(reqId, McpDispatcher::ErrInternalError, "Core token index unavailable.");
+        writeStdioFrame(QJsonDocument(errObj).toJson(QJsonDocument::Compact));
+        return;
+    }
+
+    auto authOpt = Core::instanceOrNull()->mcpTokenIndex()->authenticate(_stdioRawToken);
+    if (!authOpt.has_value()) {
+        const QJsonObject errObj = McpDispatcher::makeError(reqId, McpDispatcher::ErrAuthFailed,
+                                                            "Authentication failed: Bearer token rejected or expired.");
+        writeStdioFrame(QJsonDocument(errObj).toJson(QJsonDocument::Compact));
+        return;
+    }
+
     if (parseErr.error != QJsonParseError::NoError || !doc.isObject()) {
-        const QJsonObject errObj = McpDispatcher::makeError(QJsonValue::Null, McpDispatcher::ErrParseError, "Parse error: Invalid JSON-RPC payload.");
-        const QByteArray resBytes = QJsonDocument(errObj).toJson(QJsonDocument::Compact) + "\n";
-        fwrite(resBytes.constData(), 1, resBytes.size(), stdout);
-        fflush(stdout);
+        const QJsonObject errObj = McpDispatcher::makeError(QJsonValue::Null, McpDispatcher::ErrParseError,
+                                                            "Parse error: Invalid JSON-RPC payload.");
+        writeStdioFrame(QJsonDocument(errObj).toJson(QJsonDocument::Compact));
         return;
     }
 
     bool isNotification = false;
-    const QJsonObject resObj = McpDispatcher::instance()->handleRequest(_stdioAuth.value(), doc.object(), &isNotification);
+    const QJsonObject resObj = McpDispatcher::instance()->handleRequest(authOpt.value(), doc.object(), &isNotification);
 
     if (!isNotification) {
-        const QByteArray resBytes = QJsonDocument(resObj).toJson(QJsonDocument::Compact) + "\n";
-        fwrite(resBytes.constData(), 1, resBytes.size(), stdout);
-        fflush(stdout);
+        writeStdioFrame(QJsonDocument(resObj).toJson(QJsonDocument::Compact));
     }
 }
 

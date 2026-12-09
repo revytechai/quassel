@@ -87,7 +87,8 @@ private:
         QString token;
         QString toolName;
         UserId userId;
-        QJsonObject arguments;
+        QString issuingTokenId;  ///< API token that requested the confirmation
+        QJsonObject arguments;   ///< Canonical arguments (without confirm/confirmation_token)
         QDateTime expiresAt;
     };
 
@@ -103,9 +104,11 @@ private:
     // Tool Execution
     QJsonObject executeTool(const McpAuthContext& auth, const QJsonValue& id, const QString& toolName, const QJsonObject& args, UserId effectiveUserId, const QString& effectiveUsername);
 
-    // Confirmation Token Management
-    QString generateConfirmationToken(const QString& toolName, UserId userId, const QJsonObject& arguments);
-    bool validateAndConsumeConfirmationToken(const QString& token, const QString& toolName, UserId userId);
+    // Confirmation Token Management. Tokens are bound to the tool, the target
+    // user, the issuing API token, and the exact arguments of the request.
+    QString generateConfirmationToken(const McpAuthContext& auth, const QString& toolName, UserId userId, const QJsonObject& arguments);
+    bool validateAndConsumeConfirmationToken(const McpAuthContext& auth, const QString& token, const QString& toolName, UserId userId, const QJsonObject& arguments);
+    static QJsonObject canonicalConfirmationArguments(const QJsonObject& arguments);
 
     // Rate Limiting for Agents
     bool checkAgentRateLimit(UserId userId, int maxPerMinute);

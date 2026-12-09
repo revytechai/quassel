@@ -100,17 +100,34 @@ QJsonObject toolTextResult(const QJsonObject& data)
 
 SessionThread* activeSession(UserId uid)
 {
-    return Core::instanceOrNull() ? activeSession(uid) : nullptr;
+    Core* core = Core::instanceOrNull();
+    return core ? core->activeSession(uid) : nullptr;
 }
 
 SessionThread* ensureSession(UserId uid, bool restore = true)
 {
-    return Core::instanceOrNull() ? ensureSession(uid, restore) : nullptr;
+    Core* core = Core::instanceOrNull();
+    return core ? core->ensureSession(uid, restore) : nullptr;
 }
 
 bool stopSession(UserId uid)
 {
-    return Core::instanceOrNull() ? stopSession(uid) : false;
+    Core* core = Core::instanceOrNull();
+    return core ? core->stopSession(uid) : false;
+}
+
+McpAuthContext resolveLiveAuth(const McpAuthContext& callerAuth)
+{
+    McpAuthContext auth = callerAuth;
+    const bool liveAdmin = Core::instanceOrNull() ? Core::isUserAdmin(auth.userId) : auth.isAdmin;
+    if (Core::instanceOrNull()) {
+        auth.accountType = Core::accountType(auth.userId);
+    }
+    if (!liveAdmin) {
+        auth.scopes.setFlag(McpTokenScope::Admin, false);
+    }
+    auth.isAdmin = liveAdmin && auth.scopes.testFlag(McpTokenScope::Admin);
+    return auth;
 }
 
 } // namespace
@@ -193,11 +210,14 @@ QByteArray McpDispatcher::processRawMessage(const QString& rawBearerToken, const
     return QJsonDocument(resp).toJson(QJsonDocument::Compact);
 }
 
-QJsonObject McpDispatcher::handleRequest(const McpAuthContext& auth, const QJsonObject& request, bool* isNotification)
+QJsonObject McpDispatcher::handleRequest(const McpAuthContext& callerAuth, const QJsonObject& request, bool* isNotification)
 {
     if (isNotification) {
         *isNotification = false;
     }
+
+    // Re-derive privilege bits from live Core state on every request.
+    const McpAuthContext auth = resolveLiveAuth(callerAuth);
 
     const QJsonValue id = request.value("id");
     const QString version = request.value("jsonrpc").toString();
@@ -477,7 +497,15 @@ QJsonObject McpDispatcher::handleToolsCall(const McpAuthContext& auth, const QJs
 }
 
 // Confirmation Token Generation & Consumption
-QString McpDispatcher::generateConfirmationToken(const QString& toolName, UserId userId, const QJsonObject& arguments)
+QJsonObject McpDispatcher::canonicalConfirmationArguments(const QJsonObject& arguments)
+{
+    QJsonObject canonical = arguments;
+    canonical.remove(QStringLiteral("confirm"));
+    canonical.remove(QStringLiteral("confirmation_token"));
+    return canonical;
+}
+
+QString McpDispatcher::generateConfirmationToken(const McpAuthContext& auth, const QString& toolName, UserId userId, const QJsonObject& arguments)
 {
     QMutexLocker locker(&_confirmMutex);
     const QString token = QStringLiteral("qmcp_confirm_") + QUuid::createUuid().toString(QUuid::WithoutBraces);
@@ -485,7 +513,8 @@ QString McpDispatcher::generateConfirmationToken(const QString& toolName, UserId
     info.token = token;
     info.toolName = toolName;
     info.userId = userId;
-    info.arguments = arguments;
+    info.issuingTokenId = auth.tokenId;
+    info.arguments = canonicalConfirmationArguments(arguments);
     info.expiresAt = QDateTime::currentDateTimeUtc().addSecs(60);
     _confirmTokens.insert(token, info);
 
@@ -504,18 +533,25 @@ QString McpDispatcher::generateConfirmationToken(const QString& toolName, UserId
     return token;
 }
 
-bool McpDispatcher::validateAndConsumeConfirmationToken(const QString& token, const QString& toolName, UserId userId)
+bool McpDispatcher::validateAndConsumeConfirmationToken(const McpAuthContext& auth, const QString& token, const QString& toolName, UserId userId, const QJsonObject& arguments)
 {
     QMutexLocker locker(&_confirmMutex);
     if (!_confirmTokens.contains(token)) {
         return false;
     }
 
+    // Consume unconditionally: a mismatched attempt burns the token.
     const ConfirmationToken info = _confirmTokens.take(token);
     if (QDateTime::currentDateTimeUtc() > info.expiresAt) {
         return false;
     }
     if (info.toolName != toolName || info.userId != userId) {
+        return false;
+    }
+    if (info.issuingTokenId != auth.tokenId) {
+        return false;
+    }
+    if (info.arguments != canonicalConfirmationArguments(arguments)) {
         return false;
     }
     return true;
@@ -715,7 +751,7 @@ QJsonObject McpDispatcher::executeTool(const McpAuthContext& auth,
         const QString confirmToken = args.value("confirmation_token").toString().trimmed();
 
         if (!confirm || confirmToken.isEmpty()) {
-            const QString token = generateConfirmationToken("session_stop", effectiveUserId, args);
+            const QString token = generateConfirmationToken(auth, "session_stop", effectiveUserId, args);
             QJsonObject data;
             data["confirmation_token"] = token;
             data["expires_in_seconds"] = 60;
@@ -727,8 +763,8 @@ QJsonObject McpDispatcher::executeTool(const McpAuthContext& auth,
                 data);
         }
 
-        if (!validateAndConsumeConfirmationToken(confirmToken, "session_stop", effectiveUserId)) {
-            return makeError(id, ErrConfirmationRequired, "Confirmation token is invalid or has expired.");
+        if (!validateAndConsumeConfirmationToken(auth, confirmToken, "session_stop", effectiveUserId, args)) {
+            return makeError(id, ErrConfirmationRequired, "Confirmation token is invalid, has expired, or does not match the original request (same API token and identical arguments required).");
         }
 
         const bool stopped = stopSession(effectiveUserId);
@@ -999,7 +1035,7 @@ QJsonObject McpDispatcher::executeTool(const McpAuthContext& auth,
         const QString confirmToken = args.value("confirmation_token").toString().trimmed();
 
         if (!confirm || confirmToken.isEmpty()) {
-            const QString token = generateConfirmationToken("network_delete", effectiveUserId, args);
+            const QString token = generateConfirmationToken(auth, "network_delete", effectiveUserId, args);
             QJsonObject data;
             data["confirmation_token"] = token;
             data["expires_in_seconds"] = 60;
@@ -1012,8 +1048,8 @@ QJsonObject McpDispatcher::executeTool(const McpAuthContext& auth,
                 data);
         }
 
-        if (!validateAndConsumeConfirmationToken(confirmToken, "network_delete", effectiveUserId)) {
-            return makeError(id, ErrConfirmationRequired, "Confirmation token is invalid or has expired.");
+        if (!validateAndConsumeConfirmationToken(auth, confirmToken, "network_delete", effectiveUserId, args)) {
+            return makeError(id, ErrConfirmationRequired, "Confirmation token is invalid, has expired, or does not match the original request (same API token and identical arguments required).");
         }
 
         SessionThread* st = activeSession(effectiveUserId);
@@ -1660,7 +1696,7 @@ QJsonObject McpDispatcher::executeTool(const McpAuthContext& auth,
         const QString confirmToken = args.value("confirmation_token").toString().trimmed();
 
         if (!confirm || confirmToken.isEmpty()) {
-            const QString token = generateConfirmationToken("agent_policy_set", targetUid, args);
+            const QString token = generateConfirmationToken(auth, "agent_policy_set", targetUid, args);
             QJsonObject data;
             data["confirmation_token"] = token;
             data["expires_in_seconds"] = 60;
@@ -1672,8 +1708,8 @@ QJsonObject McpDispatcher::executeTool(const McpAuthContext& auth,
                 data);
         }
 
-        if (!validateAndConsumeConfirmationToken(confirmToken, "agent_policy_set", targetUid)) {
-            return makeError(id, ErrConfirmationRequired, "Confirmation token is invalid or has expired.");
+        if (!validateAndConsumeConfirmationToken(auth, confirmToken, "agent_policy_set", targetUid, args)) {
+            return makeError(id, ErrConfirmationRequired, "Confirmation token is invalid, has expired, or does not match the original request (same API token and identical arguments required).");
         }
 
         if (args.contains("account_type")) {

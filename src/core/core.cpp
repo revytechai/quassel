@@ -327,14 +327,18 @@ void Core::shutdown()
     }
 
     for (auto&& session : _sessions) {
-        connect(session, &SessionThread::shutdownComplete, this, &Core::onSessionShutdown);
-        session->shutdown();
+        if (connect(session, &SessionThread::shutdownComplete, this, &Core::onSessionShutdown, Qt::UniqueConnection)) {
+            session->shutdown();
+        }
     }
 }
 
 void Core::onSessionShutdown(SessionThread* session)
 {
-    _sessions.take(_sessions.key(session))->deleteLater();
+    if (!_sessions.remove(_sessions.key(session))) {
+        return;
+    }
+    session->deleteLater();
     if (_sessions.isEmpty()) {
         qInfo() << "Core shutdown complete!";
         emit shutdownComplete();
@@ -925,8 +929,9 @@ bool Core::stopSession(UserId userId)
     if (!session) {
         return false;
     }
-    connect(session, &SessionThread::shutdownComplete, this, &Core::onSessionShutdown);
-    session->shutdown();
+    if (connect(session, &SessionThread::shutdownComplete, this, &Core::onSessionShutdown, Qt::UniqueConnection)) {
+        session->shutdown();
+    }
     return true;
 }
 
