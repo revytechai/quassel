@@ -1742,14 +1742,6 @@ QJsonObject McpDispatcher::executeTool(const McpAuthContext& auth,
         }
 
         Core::setBufferLastSeenMsg(effectiveUserId, bufId, msgId);
-        SessionThread* st = activeSession(effectiveUserId);
-        if (st) {
-            st->invokeOnSession([bufId, msgId](CoreSession* sess) {
-                if (sess && sess->signalProxy()) {
-                    // Update buffer syncer if active
-                }
-            });
-        }
         QJsonObject res;
         res["bufferId"] = bufId.toInt();
         res["lastSeenMsgId"] = msgId.toQint64();

@@ -23,6 +23,15 @@ quassel_add_test(UiStyleTest
         Quassel::Test::Util
 )
 
+# Load the checkout's styles even when the build installs data separately.
+add_custom_target(UiStyleTestData
+    COMMAND ${CMAKE_COMMAND} -E copy_directory
+        "${CMAKE_SOURCE_DIR}/data/stylesheets"
+        "$<TARGET_FILE_DIR:UiStyleTest>/data/stylesheets"
+    VERBATIM
+)
+add_dependencies(UiStyleTest UiStyleTestData)
+
 quassel_add_test(CoreAccountTest
     LIBRARIES
         Quassel::Client

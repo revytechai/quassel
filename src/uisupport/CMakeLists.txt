@@ -62,8 +62,9 @@ if (WITH_KF)
 endif()
 
 if (QUASSEL_HAVE_KF_SONNET)
-    target_link_libraries(${TARGET} PRIVATE ${QUASSEL_KF_SONNETUI_TARGET})
-    target_compile_definitions(${TARGET} PRIVATE -DHAVE_SONNET)
+    # MultiLineEdit's public header uses Sonnet types and depends on this definition.
+    target_link_libraries(${TARGET} PUBLIC ${QUASSEL_KF_SONNETUI_TARGET})
+    target_compile_definitions(${TARGET} PUBLIC HAVE_SONNET)
 endif()
 
 target_link_if_exists(${TARGET}

@@ -442,7 +442,7 @@ QString Quassel::configDirPath()
         path = Quassel::optionValue("configdir");
     }
     else {
-#ifdef Q_OS_MAC
+#ifdef Q_OS_DARWIN
         // On Mac, the path is always the same
         path = QDir::homePath() + "/Library/Application Support/Quassel/";
 #else
@@ -456,7 +456,7 @@ QString Quassel::configDirPath()
         QSettings s(format, QSettings::UserScope, QCoreApplication::organizationDomain(), buildInfo().applicationName);
         QFileInfo fileInfo(s.fileName());
         path = fileInfo.dir().absolutePath();
-#endif /* Q_OS_MAC */
+#endif /* Q_OS_DARWIN */
     }
 
     path = QFileInfo{path}.absoluteFilePath();
@@ -489,7 +489,7 @@ QStringList Quassel::dataDirPaths()
     dataDirNames << QCoreApplication::applicationDirPath() + "/data/quassel/"
                  << qgetenv("APPDATA") + QCoreApplication::organizationDomain() << QCoreApplication::applicationDirPath();
 #else
-#if defined Q_OS_MAC
+#if defined Q_OS_DARWIN
     dataDirNames << QDir::homePath() + "/Library/Application Support/Quassel/" << QCoreApplication::applicationDirPath();
 #endif
     // Linux et al
@@ -605,7 +605,7 @@ void Quassel::loadTranslation(const QLocale& locale)
     // On macOS, specify the filename and directory
     // On other platforms, specify the locale, filename, prefix (empty), and directory
     for (auto dir : translationDirPaths()) {
-#ifndef Q_OS_MAC
+#ifndef Q_OS_DARWIN
         if (!successQt && qtTranslator->load(locale, QString("qt_"), QString(""), dir)) {
 #else
         if (!successQt && qtTranslator->load(QString("qt_%1").arg(locale.name()), dir)) {
@@ -613,7 +613,7 @@ void Quassel::loadTranslation(const QLocale& locale)
             // Found Qt translations
             successQt = true;
         }
-#ifndef Q_OS_MAC
+#ifndef Q_OS_DARWIN
         if (!successQuassel && quasselTranslator->load(locale, QString(""), QString(""), dir)) {
 #else
         if (!successQuassel && quasselTranslator->load(QString("%1").arg(locale.name()), dir)) {
@@ -629,7 +629,7 @@ void Quassel::loadTranslation(const QLocale& locale)
 
     if (!successQt) {
         // Fall back to Qt library translations path
-#ifndef Q_OS_MAC
+#ifndef Q_OS_DARWIN
         successQt = qtTranslator->load(locale, QString("qt_"), QString(""), QLibraryInfo::path(QLibraryInfo::TranslationsPath));
 #else
         // Filename, directory

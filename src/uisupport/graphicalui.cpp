@@ -52,7 +52,7 @@ GraphicalUi::GraphicalUi(QObject* parent)
 #ifdef Q_OS_WIN
     _dwTickCount = 0;
 #endif
-#ifdef Q_OS_MAC
+#ifdef Q_OS_DARWIN
     GetFrontProcess(&_procNum);
 #endif
 }
@@ -193,7 +193,7 @@ void GraphicalUi::activateMainWidget()
 
     // this does not actually work on all platforms... and causes more evil than good
     // mainWidget()->move(mainWidget()->frameGeometry().topLeft()); // avoid placement policies
-#ifdef Q_OS_MAC
+#ifdef Q_OS_DARWIN
     SetFrontProcess(&instance()->_procNum);
 #else
     mainWidget()->show();
@@ -205,7 +205,7 @@ void GraphicalUi::activateMainWidget()
 void GraphicalUi::hideMainWidget()
 {
     if (instance()->isHidingMainWidgetAllowed())
-#ifdef Q_OS_MAC
+#ifdef Q_OS_DARWIN
         ShowHideProcess(&instance()->_procNum, false);
 #else
         mainWidget()->hide();

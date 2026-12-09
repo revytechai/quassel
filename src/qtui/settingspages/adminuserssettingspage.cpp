@@ -213,7 +213,7 @@ AdminUsersSettingsPage::AdminUsersSettingsPage(QWidget* parent)
 
     /* CPD-OFF -- boilerplate Qt signal-slot bindings */
     connect(ui.createUserButton, &QPushButton::clicked, this, &AdminUsersSettingsPage::onCreateUserClicked);
-    connect(ui.refreshButton, &QPushButton::clicked, this, [this]() {
+    connect(ui.refreshButton, &QPushButton::clicked, this, []() {
         if (Client::adminManager()) {
             Client::adminManager()->requestRefreshUsers();
         }

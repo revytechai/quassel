@@ -33,7 +33,7 @@ class UiStyle;
 #ifdef Q_OS_WIN
 #    include <windows.h>
 #endif
-#ifdef Q_OS_MAC
+#ifdef Q_OS_DARWIN
 #    include <Carbon/Carbon.h>
 #endif
 
@@ -120,7 +120,7 @@ private:
 #ifdef Q_OS_WIN
     DWORD _dwTickCount;
 #endif
-#ifdef Q_OS_MAC
+#ifdef Q_OS_DARWIN
     ProcessSerialNumber _procNum;
 #endif
 };

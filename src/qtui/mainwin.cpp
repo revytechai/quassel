@@ -503,7 +503,7 @@ void MainWin::setupActions()
            new Action(tr("Activate the buffer search"), coll, this, &MainWin::onBufferSearchTriggered, QKeySequence(Qt::CTRL | Qt::Key_S))}});
 
     // Jump keys
-#ifdef Q_OS_MAC
+#ifdef Q_OS_DARWIN
     const int bindModifier = Qt::ControlModifier | Qt::AltModifier;
     const int jumpModifier = Qt::ControlModifier;
 #else
@@ -635,7 +635,7 @@ void MainWin::setupMenus()
         themeGroup->addAction(action);
         if (theme.id == UiStyle::currentTheme())
             action->setChecked(true);
-        connect(action, &QAction::triggered, this, [action, this]() {
+        connect(action, &QAction::triggered, this, [action]() {
             UiStyle::setTheme(action->data().toString());
             QtUi::style()->reload();
             QtUi::instance()->refreshIconTheme();
@@ -1238,7 +1238,7 @@ void MainWin::setupToolBars()
             QtUi::toolBarActionProvider(),
             &ToolBarActionProvider::onNickSelectionChanged);
 
-#ifdef Q_OS_MAC
+#ifdef Q_OS_DARWIN
     setUnifiedTitleAndToolBarOnMac(true);
 #endif
 
@@ -1276,7 +1276,7 @@ void MainWin::setupToolBars()
     QtUi::toolBarActionProvider()->addActions(_nickToolBar, ToolBarActionProvider::NickToolBar);
     _toolbarMenu->addAction(_nickToolBar->toggleViewAction());
 
-#ifdef Q_OS_MAC
+#ifdef Q_OS_DARWIN
     QtUiSettings uiSettings;
 
     bool visible = uiSettings.value("ShowMainToolBar", QVariant(true)).toBool();
@@ -1287,7 +1287,7 @@ void MainWin::setupToolBars()
 
 void MainWin::saveMainToolBarStatus(bool enabled)
 {
-#ifdef Q_OS_MAC
+#ifdef Q_OS_DARWIN
     QtUiSettings uiSettings;
     uiSettings.setValue("ShowMainToolBar", enabled);
 #else

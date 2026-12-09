@@ -77,7 +77,7 @@ target_link_libraries(${TARGET} PUBLIC
     ZLIB::ZLIB
 )
 
-if (EMBED_DATA)
+if (EMBED_DATA AND TARGET Quassel::Resource::I18n)
     set_property(SOURCE quassel.cpp APPEND PROPERTY COMPILE_DEFINITIONS EMBED_DATA)
 endif()
 
