@@ -111,6 +111,11 @@ options here:
     to use a standard installation. In particular, EMBED_DATA defaults to ON
     on Windows and OS X, and to OFF on Linux.
 
+-DBUNDLE=ON
+    On macOS, the install step builds app bundles and disk images. Quassel
+    signs the finished app bundles ad hoc for local execution. Distribution
+    requiring Gatekeeper approval needs Developer ID signing and notarization.
+
 You can find the list of optional packages for additional features in CMake's
 feature summary; install missing packages for enabling the functionality listed
 in the explanation. If you want to forcefully disable an optional feature, use

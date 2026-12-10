@@ -19,11 +19,10 @@ include(BundleUtilities)
 set(BUNDLE_PATH "$ENV{DESTDIR}@BUNDLE_PATH@")
 set(DMG_PATH    "$ENV{DESTDIR}@DMG_PATH@")
 
-# First, use Qt's official tool, macdeployqt, for deploying the needed Qt Frameworks into the bundle
+# Deploy the Qt frameworks. The selected runtime plugins are already installed.
 message(STATUS "Deploying Qt Frameworks in bundle \"${BUNDLE_PATH}\"")
 execute_process(
-    # Don't deploy plugins - we've already installed the selection relevant for our target!
-    COMMAND @MACDEPLOYQT_EXECUTABLE@ "${BUNDLE_PATH}" -verbose=1 -no-plugins
+    COMMAND "@MACDEPLOYQT_EXECUTABLE@" "${BUNDLE_PATH}" -verbose=1 -no-plugins
     RESULT_VARIABLE result
 )
 if(NOT result EQUAL 0)
@@ -60,6 +59,47 @@ set(_bundle_search_dirs
 )
 list(FILTER _bundle_search_dirs INCLUDE REGEX ".+")
 fixup_bundle("${BUNDLE_PATH}" "" "${_bundle_search_dirs}")
+
+# Dependency rewrites invalidate existing signatures. Sign nested code before
+# its containing framework or app, then seal the outer app before making the DMG.
+function(sign_bundle_code path)
+    execute_process(
+        COMMAND /usr/bin/codesign --force --sign - --preserve-metadata=entitlements "${path}"
+        COMMAND_ERROR_IS_FATAL ANY
+    )
+endfunction()
+
+message(STATUS "Signing bundle...")
+# This standalone script must not follow a helper's link back to Frameworks.
+cmake_policy(SET CMP0009 NEW)
+file(GLOB_RECURSE _bundle_contents LIST_DIRECTORIES TRUE "${BUNDLE_PATH}/Contents/*")
+# Reverse path order places descendants before their containing bundle.
+list(SORT _bundle_contents ORDER DESCENDING)
+foreach(_entry IN LISTS _bundle_contents)
+    if(IS_SYMLINK "${_entry}")
+        continue()
+    endif()
+
+    if(IS_DIRECTORY "${_entry}")
+        if(_entry MATCHES "[.](app|framework|appex|xpc)$")
+            sign_bundle_code("${_entry}")
+        endif()
+    else()
+        execute_process(
+            COMMAND /usr/bin/file -b "${_entry}"
+            OUTPUT_VARIABLE _file_type
+            COMMAND_ERROR_IS_FATAL ANY
+        )
+        if(_file_type MATCHES "^Mach-O ")
+            sign_bundle_code("${_entry}")
+        endif()
+    endif()
+endforeach()
+sign_bundle_code("${BUNDLE_PATH}")
+execute_process(
+    COMMAND /usr/bin/codesign --verify --deep --strict "${BUNDLE_PATH}"
+    COMMAND_ERROR_IS_FATAL ANY
+)
 
 # Create the DMG image
 message(STATUS "Creating DMG image...")
