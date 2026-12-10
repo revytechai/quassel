@@ -23,6 +23,8 @@ quassel_add_test(UiStyleTest
         Quassel::Test::Util
 )
 
+quassel_add_test(IconFallbackTest LIBRARIES Quassel::UiSupport)
+
 # Stage the checkout's styles and bundled fallback theme for build-tree tests.
 add_custom_target(UiStyleTestData
     COMMAND ${CMAKE_COMMAND} -E copy_directory
@@ -35,6 +37,7 @@ add_custom_target(UiStyleTestData
     VERBATIM
 )
 add_dependencies(UiStyleTest UiStyleTestData)
+add_dependencies(IconFallbackTest UiStyleTestData)
 
 quassel_add_test(CoreAccountTest
     LIBRARIES

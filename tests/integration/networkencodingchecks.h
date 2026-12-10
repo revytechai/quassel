@@ -47,7 +47,7 @@ inline void expectNetworkEncodingRoundTrip(UserId userId)
 
     network.codecForEncoding = "UTF-8";
     network.codecForDecoding = "ISO-8859-1";
-    network.codecForServer = "UTF-8";
+    network.codecForServer = "ISO-8859-15";
     ASSERT_TRUE(Core::updateNetwork(userId, network));
     expectStoredCodecs();
 
@@ -55,8 +55,11 @@ inline void expectNetworkEncodingRoundTrip(UserId userId)
     ASSERT_TRUE(Core::updateNetwork(userId, network));
     expectStoredCodecs();
 
-    network.codecForEncoding.clear();
     network.codecForServer.clear();
+    ASSERT_TRUE(Core::updateNetwork(userId, network));
+    expectStoredCodecs();
+
+    network.codecForEncoding.clear();
     ASSERT_TRUE(Core::updateNetwork(userId, network));
     expectStoredCodecs();
 }
