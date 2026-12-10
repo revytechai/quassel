@@ -25,6 +25,7 @@
 #include <QCoreApplication>
 #include <QProcessEnvironment>
 #include <QRegularExpression>
+#include <QSettings>
 #include <QSqlDatabase>
 #include <QSqlError>
 #include <QSqlQuery>
@@ -167,8 +168,28 @@ class PostgreSqlStorageTest : public ::testing::Test
 protected:
     void SetUp() override
     {
+#ifdef Q_OS_MACOS
+        // Native Qt preferences on macOS can outlive the temporary HOME.
+        _originalOrganizationDomain = QCoreApplication::organizationDomain();
+        QCoreApplication::setOrganizationDomain(
+            QStringLiteral("org.quassel-irc.postgresql-test.%1").arg(QUuid::createUuid().toString(QUuid::Id128)));
+#endif
         test::QuasselTestSupport::ensureInitialized(Quassel::Monolithic);
     }
+
+#ifdef Q_OS_MACOS
+    void TearDown() override
+    {
+        QSettings settings(QCoreApplication::organizationDomain(), Quassel::buildInfo().coreApplicationName);
+        settings.clear();
+        settings.sync();
+        QCoreApplication::setOrganizationDomain(_originalOrganizationDomain);
+        EXPECT_EQ(settings.status(), QSettings::NoError);
+    }
+
+private:
+    QString _originalOrganizationDomain;
+#endif
 };
 
 TEST_F(PostgreSqlStorageTest, setupInitAndValidateUser)
