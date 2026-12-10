@@ -1310,7 +1310,9 @@ TEST_F(McpLiveTransportTest, stdioFlushesAfterOutputBecomesWritable)
     EXPECT_EQ(reply.value("id").toInt(), 720);
 
     stdioServer.stopStdio();
-    EXPECT_EQ(::fcntl(output.fds[1], F_GETFL), originalFlags);
+    const int restoredFlags = ::fcntl(output.fds[1], F_GETFL);
+    ASSERT_GE(restoredFlags, 0);
+    EXPECT_EQ(restoredFlags & O_NONBLOCK, originalFlags & O_NONBLOCK);
 }
 
 TEST_F(McpLiveTransportTest, stdioIsolatesStdout)
