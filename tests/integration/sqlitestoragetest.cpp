@@ -23,6 +23,8 @@
 #include <QUuid>
 
 #include "core.h"
+#include "coreidentity.h"
+#include "network.h"
 #include "integrationtestsupport.h"
 
 class SqliteStorageTest : public ::testing::Test
@@ -52,4 +54,37 @@ TEST_F(SqliteStorageTest, setupInitAndValidateUser)
     Core::setUserSetting(userId, "integration/test-setting", QStringLiteral("stored-value"));
     EXPECT_EQ(QStringLiteral("stored-value"),
               Core::getUserSetting(userId, "integration/test-setting").toString());
+
+    CoreIdentity identity{IdentityId{}};
+    identity.setIdentityName("Default Encoding");
+    NetworkInfo network;
+    network.identity = Core::createIdentity(userId, identity);
+    ASSERT_TRUE(network.identity.isValid());
+    network.networkName = "Default Encoding";
+    ASSERT_TRUE(Core::createNetwork(userId, network));
+    auto storedNetworks = Core::networks(userId);
+    ASSERT_EQ(1u, storedNetworks.size());
+    EXPECT_TRUE(storedNetworks.front().codecForEncoding.isEmpty());
+    EXPECT_TRUE(storedNetworks.front().codecForDecoding.isEmpty());
+    EXPECT_TRUE(storedNetworks.front().codecForServer.isEmpty());
+
+    network.codecForEncoding = "UTF-8";
+    network.codecForDecoding = "ISO-8859-1";
+    network.codecForServer = "UTF-8";
+    ASSERT_TRUE(Core::updateNetwork(userId, network));
+    storedNetworks = Core::networks(userId);
+    ASSERT_EQ(1u, storedNetworks.size());
+    EXPECT_EQ(network.codecForEncoding, storedNetworks.front().codecForEncoding);
+    EXPECT_EQ(network.codecForDecoding, storedNetworks.front().codecForDecoding);
+    EXPECT_EQ(network.codecForServer, storedNetworks.front().codecForServer);
+
+    network.codecForEncoding.clear();
+    network.codecForDecoding.clear();
+    network.codecForServer.clear();
+    ASSERT_TRUE(Core::updateNetwork(userId, network));
+    storedNetworks = Core::networks(userId);
+    ASSERT_EQ(1u, storedNetworks.size());
+    EXPECT_TRUE(storedNetworks.front().codecForEncoding.isEmpty());
+    EXPECT_TRUE(storedNetworks.front().codecForDecoding.isEmpty());
+    EXPECT_TRUE(storedNetworks.front().codecForServer.isEmpty());
 }

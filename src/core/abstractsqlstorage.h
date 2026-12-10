@@ -124,6 +124,16 @@ protected:
 
     bool watchQuery(QSqlQuery& query);
 
+    /**
+     * Normalize the default codec to an empty string before binding it to SQL.
+     *
+     * Qt binds a null QString as SQL NULL, which violates the NOT NULL
+     * constraints on the encoding and decoding columns.
+     * @param[in] codec  The codec name as sent by the client; may be null
+     * @return The codec name, or an empty string if the given codec is null
+     */
+    static QString bindableCodec(const QByteArray& codec);
+
     int schemaVersion();
     virtual int installedSchemaVersion() { return -1; };
 

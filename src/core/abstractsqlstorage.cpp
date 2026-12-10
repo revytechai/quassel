@@ -351,6 +351,13 @@ QString AbstractSqlStorage::schemaVersionUpgradeStep()
 }
 
 
+QString AbstractSqlStorage::bindableCodec(const QByteArray& codec)
+{
+    QString name = QString(codec);
+    return name.isNull() ? QString("") : name;
+}
+
+
 bool AbstractSqlStorage::watchQuery(QSqlQuery& query)
 {
     bool queryError = query.lastError().isValid();
