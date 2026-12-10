@@ -186,14 +186,28 @@ function(quassel_add_executable _target)
             endif()
         endforeach()
 
+        list(REMOVE_DUPLICATES qt_deps)
         foreach(module IN LISTS qt_deps)
-            string(REPLACE "::" "" module ${module})
-            foreach(plugin ${${module}_PLUGINS})
-                install(
-                    FILES $<TARGET_PROPERTY:${plugin},LOCATION>
-                    DESTINATION ${BUNDLE_PATH}/Contents/PlugIns/$<TARGET_PROPERTY:${plugin},QT_PLUGIN_TYPE>
-                    COMPONENT ${ARG_COMPONENT}
-                )
+            get_target_property(plugins ${module} QT_PLUGINS)
+            if(NOT plugins)
+                continue()
+            endif()
+            foreach(plugin IN LISTS plugins)
+                set(plugin_target Qt6::${plugin})
+                get_target_property(plugin_type ${plugin_target} TYPE)
+                if(NOT plugin_type STREQUAL "MODULE_LIBRARY" AND NOT plugin_type STREQUAL "SHARED_LIBRARY")
+                    continue()
+                endif()
+
+                # Copy the actual plugin from the Qt installation, including when
+                # the imported location is a package-manager symlink.
+                set(plugin_dir "${BUNDLE_PATH}/Contents/PlugIns/$<TARGET_PROPERTY:${plugin_target},QT_PLUGIN_TYPE>")
+                string(CONFIGURE [=[
+                    file(REAL_PATH "$<TARGET_FILE:@plugin_target@>" plugin_file)
+                    file(INSTALL DESTINATION "@plugin_dir@" TYPE FILE
+                         RENAME "$<TARGET_FILE_NAME:@plugin_target@>" FILES "${plugin_file}")
+                ]=] install_plugin @ONLY)
+                install(CODE "${install_plugin}" COMPONENT ${ARG_COMPONENT})
             endforeach()
         endforeach()
 

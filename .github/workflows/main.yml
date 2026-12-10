@@ -341,6 +341,9 @@ jobs:
     - name: Install
       run: cd build && ninja install
 
+    - name: Verify Core launches from its disk image
+      run: bash tests/integration/macos-core-dmg.sh bundles/QuasselCore_*.dmg
+
     - name: Upload artifacts
       uses: actions/upload-artifact@v4
       with:
