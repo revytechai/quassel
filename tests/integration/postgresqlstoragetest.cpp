@@ -32,6 +32,7 @@
 
 #include "core.h"
 #include "integrationtestsupport.h"
+#include "networkencodingchecks.h"
 
 namespace {
 
@@ -232,6 +233,8 @@ TEST_F(PostgreSqlStorageTest, setupInitAndValidateUser)
         Core::setUserSetting(userId, "integration/test-setting", QStringLiteral("stored-value"));
         EXPECT_EQ(QStringLiteral("stored-value"),
                   Core::getUserSetting(userId, "integration/test-setting").toString());
+
+        expectNetworkEncodingRoundTrip(userId);
     }
 
     QCoreApplication::processEvents();

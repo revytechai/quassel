@@ -23,6 +23,7 @@
 #include <QUuid>
 
 #include "core.h"
+#include "networkencodingchecks.h"
 #include "integrationtestsupport.h"
 
 class SqliteStorageTest : public ::testing::Test
@@ -52,4 +53,6 @@ TEST_F(SqliteStorageTest, setupInitAndValidateUser)
     Core::setUserSetting(userId, "integration/test-setting", QStringLiteral("stored-value"));
     EXPECT_EQ(QStringLiteral("stored-value"),
               Core::getUserSetting(userId, "integration/test-setting").toString());
+
+    expectNetworkEncodingRoundTrip(userId);
 }

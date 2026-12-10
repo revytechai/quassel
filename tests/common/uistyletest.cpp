@@ -18,13 +18,20 @@
  *   51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.         *
  ***************************************************************************/
 
+#include <vector>
+
 #include <QAbstractItemView>
 #include <QColor>
+#include <QCoreApplication>
 #include <QComboBox>
 #include <QFile>
+#include <QFileInfo>
+#include <QIcon>
+#include <QImage>
 #include <QMenu>
 #include <QPalette>
 #include <QString>
+#include <QTemporaryDir>
 #include <QTextStream>
 
 #include "buffermodel.h"
@@ -262,19 +269,90 @@ TEST(UiStyleTest, itemFormatTypeBitwiseAndHash)
     EXPECT_EQ(hash1, hash2);
 }
 
-TEST(UiStyleTest, iconResolutionWithFallback)
-{
-    test::QuasselTestSupport::ensureInitialized(Quassel::ClientOnly);
+namespace {
 
-    // Verify key IRC and action icons resolve to valid icons using bundled fallback
-    EXPECT_FALSE(icon::get("irc-channel-active").isNull());
-    EXPECT_FALSE(icon::get("irc-channel-inactive").isNull());
-    EXPECT_FALSE(icon::get("network-connect").isNull());
-    EXPECT_FALSE(icon::get("network-disconnect").isNull());
-    EXPECT_FALSE(icon::get("irc-operator").isNull());
-    EXPECT_FALSE(icon::get("irc-voice").isNull());
-    EXPECT_FALSE(icon::get({"im-user-offline", "user-offline"}).isNull());
-    EXPECT_FALSE(icon::get({"im-user-online", "im-user", "user-available"}).isNull());
+class IconThemePaths
+{
+public:
+    explicit IconThemePaths(const QString& path)
+    {
+        QIcon::setThemeSearchPaths({path});
+        QIcon::setFallbackSearchPaths({path});
+        QIcon::setThemeName(QStringLiteral("quassel-test-absent-theme"));
+        QIcon::setFallbackThemeName(QStringLiteral("breeze-dark"));
+    }
+
+    ~IconThemePaths()
+    {
+        QIcon::setThemeName(_theme);
+        QIcon::setFallbackThemeName(_fallbackTheme);
+        QIcon::setThemeSearchPaths(_paths);
+        QIcon::setFallbackSearchPaths(_fallbackPaths);
+    }
+
+private:
+    const QString _theme = QIcon::themeName();
+    const QString _fallbackTheme = QIcon::fallbackThemeName();
+    const QStringList _paths = QIcon::themeSearchPaths();
+    const QStringList _fallbackPaths = QIcon::fallbackSearchPaths();
+};
+
+QString stagedIcons()
+{
+    return QCoreApplication::applicationDirPath() + QStringLiteral("/data/icons");
+}
+
+}  // namespace
+
+TEST(UiStyleTest, resolvesBundledIconsWithoutAnInstalledTheme)
+{
+    ASSERT_TRUE(QFileInfo::exists(stagedIcons() + QStringLiteral("/breeze-dark/index.theme")));
+    const IconThemePaths themes(stagedIcons());
+
+    for (const QString& name : {QStringLiteral("irc-channel-active"),
+                               QStringLiteral("irc-channel-inactive"),
+                               QStringLiteral("network-connect"),
+                               QStringLiteral("network-disconnect"),
+                               QStringLiteral("irc-operator"),
+                               QStringLiteral("irc-voice")}) {
+        SCOPED_TRACE(name.toStdString());
+        EXPECT_FALSE(icon::get(name).pixmap(22, 22).isNull());
+    }
+}
+
+TEST(UiStyleTest, iconCandidatesRespectOrderAndSkipAbsentNames)
+{
+    const IconThemePaths themes(stagedIcons());
+    const QString absent = QStringLiteral("quasseltestabsenticon");
+    const QString primary = QStringLiteral("im-user-online");
+    const QString alternate = QStringLiteral("im-user-offline");
+
+    EXPECT_EQ(primary, icon::get({primary, alternate}).name());
+    EXPECT_EQ(alternate, icon::get({alternate, primary}).name());
+    EXPECT_EQ(primary, icon::get({absent, primary}).name());
+    EXPECT_EQ(primary, icon::get(primary + QStringLiteral("-quasseltestvariant")).name());
+    EXPECT_TRUE(icon::get({absent, absent + QStringLiteral("also")}).isNull());
+    EXPECT_TRUE(icon::get(std::vector<QString>{}).isNull());
+}
+
+TEST(UiStyleTest, resolvesExplicitIconFallbackOnlyWhenThemeLookupFails)
+{
+    const IconThemePaths themes(stagedIcons());
+    QTemporaryDir fixture;
+    ASSERT_TRUE(fixture.isValid());
+    const QString fallback = fixture.filePath(QStringLiteral("fallback.png"));
+    QImage image(16, 16, QImage::Format_RGB32);
+    image.fill(Qt::red);
+    ASSERT_TRUE(image.save(fallback));
+
+    const QString absent = QStringLiteral("quasseltestabsentfilefallback");
+    const QIcon iconFromFile = icon::get(absent, fallback);
+    ASSERT_FALSE(iconFromFile.isNull());
+    EXPECT_EQ(QColor(Qt::red), iconFromFile.pixmap(16, 16).toImage().pixelColor(0, 0));
+
+    const QString present = QStringLiteral("irc-channel-active");
+    EXPECT_EQ(present, icon::get(present, fallback).name());
+    EXPECT_TRUE(icon::get(absent, fixture.filePath(QStringLiteral("missing.png"))).isNull());
 }
 
 TEST(UiStyleTest, enforceSolidBackgroundClearsTranslucency)
