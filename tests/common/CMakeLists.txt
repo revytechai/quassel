@@ -23,11 +23,15 @@ quassel_add_test(UiStyleTest
         Quassel::Test::Util
 )
 
-# Load the checkout's styles even when the build installs data separately.
+# Stage the checkout's styles and bundled fallback theme for build-tree tests.
 add_custom_target(UiStyleTestData
     COMMAND ${CMAKE_COMMAND} -E copy_directory
         "${CMAKE_SOURCE_DIR}/data/stylesheets"
         "$<TARGET_FILE_DIR:UiStyleTest>/data/stylesheets"
+    COMMAND ${CMAKE_COMMAND} -E copy_directory
+        "${CMAKE_SOURCE_DIR}/3rdparty/icons/breeze-dark"
+        "${CMAKE_SOURCE_DIR}/icons/breeze-dark"
+        "$<TARGET_FILE_DIR:UiStyleTest>/data/icons/breeze-dark"
     VERBATIM
 )
 add_dependencies(UiStyleTest UiStyleTestData)

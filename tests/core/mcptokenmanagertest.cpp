@@ -137,5 +137,5 @@ void McpTokenManagerTest::testTokenHashingAndAuth()
     QVERIFY(digest != digestWrong);
 }
 
-QTEST_MAIN(McpTokenManagerTest)
+QTEST_GUILESS_MAIN(McpTokenManagerTest)
 #include "mcptokenmanagertest.moc"

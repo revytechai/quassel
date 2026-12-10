@@ -54,6 +54,7 @@ jobs:
           apt-get dist-upgrade -y
         fi
         apt-get install -y --no-install-recommends \
+          libqt6svg6 \
           qt6-5compat-dev \
           qt6-webengine-dev
 
@@ -105,6 +106,7 @@ jobs:
           libgtest-dev \
           libssl-dev \
           libqt6sql6-sqlite \
+          libqt6svg6 \
           ninja-build \
           pkg-config \
           qt6-5compat-dev \
@@ -175,6 +177,7 @@ jobs:
           libgtest-dev \
           libqt6sql6-psql \
           libqt6sql6-sqlite \
+          libqt6svg6 \
           libssl-dev \
           ninja-build \
           pkg-config \
@@ -237,6 +240,7 @@ jobs:
           qt6-5compat \
           qt6-base \
           qt6-multimedia \
+          qt6-svg \
           qt6-tools \
           zlib
 
@@ -267,9 +271,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Keep macOS CI pinned to the currently validated runner image instead of
-        # following `latest`, which can change the Xcode/SDK combination underneath us.
-        osversion: [14]
+        osversion: [15]
 
     steps:
     - name: Select Xcode version
@@ -277,7 +279,7 @@ jobs:
       with:
         # Newer Xcode versions may not officially be supported by Qt
         # Check https://doc.qt.io/qt-6/macos.html
-        xcode-version: '15.x'
+        xcode-version: '16.4'
 
     - name: Check out source code
       uses: actions/checkout@v4

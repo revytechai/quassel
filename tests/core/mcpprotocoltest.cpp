@@ -364,5 +364,5 @@ void McpProtocolTest::testNotificationsAndPing()
     QVERIFY(notifResp.isEmpty());
 }
 
-QTEST_MAIN(McpProtocolTest)
+QTEST_GUILESS_MAIN(McpProtocolTest)
 #include "mcpprotocoltest.moc"
