@@ -53,8 +53,13 @@ jobs:
         if [ "${{ matrix.dist }}" = "debian-testing" ]; then
           apt-get dist-upgrade -y
         fi
+        # Some distributions ship the SVG icon engine outside libqt6svg6.
+        svg_plugin_package=libqt6svg6
+        if apt-cache show qt6-svg-plugins 2>/dev/null | grep -Fx 'Package: qt6-svg-plugins' >/dev/null; then
+          svg_plugin_package=qt6-svg-plugins
+        fi
         apt-get install -y --no-install-recommends \
-          libqt6svg6 \
+          "$svg_plugin_package" \
           qt6-5compat-dev \
           qt6-webengine-dev
 
