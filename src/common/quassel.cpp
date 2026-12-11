@@ -322,6 +322,7 @@ void Quassel::setupCliParser()
             {"hidewindow", tr("Start the client minimized to the system tray.")},
             {"account", tr("Account id to connect to on startup."), tr("account"), "0"},
             {"implicit-tls", tr("Force implicit TLS connection when connecting to the core")},
+            {"mcp-passthrough-port", tr("Allow local MCP clients to use the encrypted Quassel connection on this loopback port."), tr("port")},
         };
     }
 
@@ -358,6 +359,7 @@ void Quassel::setupCliParser()
             {"metrics-port", tr("The port quasselcore will listen at for metrics requests. Only meaningful with --metrics-daemon."), tr("port"), "9558"},
             {"metrics-listen", tr("The address(es) quasselcore will listen on for metrics requests. Same format as --listen."), tr("<address>[,...]"), "::1,127.0.0.1"},
             {"mcp", tr("Enable MCP (Model Context Protocol) API server.")},
+            {"mcp-client-passthrough", tr("Allow encrypted Quassel clients to relay MCP without opening an MCP port on the core.")},
             {"mcp-port", tr("The port quasselcore will listen at for MCP requests. Only meaningful with --mcp."), tr("port"), "4243"},
             {"mcp-listen", tr("The address(es) quasselcore will listen on for MCP requests. Non-loopback addresses require TLS."), tr("<address>[,...]"), "::1,127.0.0.1"},
             {"mcp-tls-cert", tr("Specify the path to the TLS certificate for the MCP server."), tr("path"), "configdir/quasselCert.pem"},

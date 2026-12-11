@@ -24,6 +24,9 @@
 
 #include <QRegularExpression>
 
+#include <QFutureWatcher>
+#include <QSslSocket>
+
 #include "core.h"
 #include "coreadminmanager.h"
 #include "corebacklogmanager.h"
@@ -48,6 +51,7 @@
 #include "ircchannel.h"
 #include "ircparser.h"
 #include "ircuser.h"
+#include "mcpserver.h"
 #include "messageevent.h"
 #include "remotepeer.h"
 #include "storage.h"
@@ -116,6 +120,7 @@ CoreSession::CoreSession(UserId uid, bool restoreState, bool strictIdentEnabled,
 
     p->attachSlot(SIGNAL(kickClient(int)), this, &CoreSession::kickClient);
     p->attachSignal(this, &CoreSession::disconnectFromCore);
+    p->attachSlot(SIGNAL(relayMcpRequest(QByteArray,QByteArray)), this, &CoreSession::relayMcpRequest);
 
     QVariantMap data;
     data["quasselVersion"] = Quassel::buildInfo().fancyVersionString;
@@ -283,6 +288,9 @@ void CoreSession::addClient(InternalPeer* peer)
 
 void CoreSession::removeClient(Peer* peer)
 {
+    if (peer) {
+        _pendingMcpRequests.remove(peer->id());
+    }
     auto* p = qobject_cast<RemotePeer*>(peer);
     if (p)
         qInfo() << qPrintable(tr("Client")) << p->description() << qPrintable(tr("disconnected (UserId: %1).").arg(user().toInt()));
@@ -927,6 +935,65 @@ void CoreSession::changePassword(PeerPtr peer, const QString& userName, const QS
         success = Core::changeUserPassword(uid, newPassword);
 
     signalProxy()->restrictTargetPeers(signalProxy()->sourcePeer(), [&] { emit passwordChanged(nullptr, success); });
+}
+
+void CoreSession::relayMcpRequest(const QByteArray& id, const QByteArray& request)
+{
+    auto* peer = qobject_cast<RemotePeer*>(signalProxy()->sourcePeer());
+    if (!peer || !peer->isOpen() || !peer->isEncrypted() || !peer->hasFeature(Quassel::Feature::McpClientPassthrough)
+        || id.size() != 16) {
+        return;
+    }
+
+    constexpr int maxPendingPerPeer = 4;
+    auto& pending = _pendingMcpRequests[peer->id()];
+    if (pending.contains(id)) {
+        return;
+    }
+    auto* server = Core::instance()->mcpServer();
+    if (!Quassel::isOptionSet("mcp-client-passthrough") || !server || pending.size() >= maxPendingPerPeer) {
+        sendMcpRelayResponse(peer, id, {});
+        return;
+    }
+    auto response = server->queueRelayRequest(user(), request, peer->id());
+    if (!response.isValid()) {
+        sendMcpRelayResponse(peer, id, {});
+        return;
+    }
+
+    pending.insert(id);
+    auto* watcher = new QFutureWatcher<McpServer::RelayResponse>(this);
+    connect(watcher, &QFutureWatcher<McpServer::RelayResponse>::finished, this, [this, watcher, peerId = peer->id(), id] {
+        watcher->deleteLater();
+        relayMcpResponse(peerId, id, watcher->future().resultCount() ? watcher->result().bytes : QByteArray());
+    });
+    watcher->setFuture(response);
+}
+
+void CoreSession::relayMcpResponse(int peerId, const QByteArray& id, const QByteArray& response)
+{
+    auto entry = _pendingMcpRequests.find(peerId);
+    if (entry == _pendingMcpRequests.end() || !entry->remove(id)) {
+        return;
+    }
+    if (entry->isEmpty()) {
+        _pendingMcpRequests.erase(entry);
+    }
+
+    sendMcpRelayResponse(qobject_cast<RemotePeer*>(signalProxy()->peerById(peerId)), id, response);
+}
+
+void CoreSession::sendMcpRelayResponse(RemotePeer* peer, const QByteArray& id, const QByteArray& response)
+{
+    if (!peer || !peer->isOpen() || !peer->isEncrypted()) {
+        return;
+    }
+    auto* socket = qobject_cast<QSslSocket*>(peer->socket());
+    if (!McpRelayLimits::canQueueReply(socket->bytesToWrite() + socket->encryptedBytesToWrite(), response.size())) {
+        socket->abort();
+        return;
+    }
+    peer->dispatch(Protocol::RpcCall(SIGNAL(relayMcpResponse(QByteArray,QByteArray)), {id, response}));
 }
 
 void CoreSession::kickClient(int peerId)

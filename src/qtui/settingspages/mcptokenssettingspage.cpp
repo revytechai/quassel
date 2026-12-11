@@ -113,9 +113,12 @@ void McpTokenCreateDlg::onTokenCreated(const QString& /*id*/, const QString& /*n
     _rawToken = rawToken;
     ui.tokenEdit->setText(rawToken);
 
-    QString endpointUrl = Client::mcpTokenManager() ? Client::mcpTokenManager()->mcpEndpointUrl() : QString();
+    QString endpointUrl = Client::mcpPassthroughEndpoint();
     if (endpointUrl.isEmpty()) {
-        endpointUrl = QStringLiteral("http://127.0.0.1:4243/mcp");
+        endpointUrl = Client::mcpTokenManager() ? Client::mcpTokenManager()->mcpEndpointUrl() : QString();
+        if (endpointUrl.isEmpty()) {
+            endpointUrl = QStringLiteral("http://127.0.0.1:4243/mcp");
+        }
     }
 
     QString json = QStringLiteral(
@@ -207,6 +210,9 @@ void McpTokensSettingsPage::load()
         connect(Client::mcpTokenManager(), &McpTokenManager::mcpEndpointUrlSet, this, &McpTokensSettingsPage::updateServerStatus);
     }
 
+    if (auto* client = Client::instanceOrNull()) {
+        connect(client, &Client::mcpPassthroughEndpointChanged, this, &McpTokensSettingsPage::updateServerStatus, Qt::UniqueConnection);
+    }
     updateServerStatus();
     populateTable();
 }
@@ -218,11 +224,15 @@ void McpTokensSettingsPage::updateServerStatus()
         return;
     }
 
-    if (Client::mcpTokenManager()->mcpEnabled()) {
+    const auto localEndpoint = Client::mcpPassthroughEndpoint();
+    if (!localEndpoint.isEmpty()) {
+        ui.statusLabel->setText(tr("MCP passthrough: Running (%1)").arg(localEndpoint));
+    }
+    else if (Client::mcpTokenManager()->mcpEnabled()) {
         ui.statusLabel->setText(tr("MCP Server: Running (%1)").arg(Client::mcpTokenManager()->mcpEndpointUrl()));
     }
     else {
-        ui.statusLabel->setText(tr("MCP Server: Disabled on core (start quasselcore with --mcp)"));
+        ui.statusLabel->setText(tr("MCP is unavailable. Enable a Core MCP transport or connect a Client with passthrough enabled."));
     }
 }
 

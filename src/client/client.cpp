@@ -46,6 +46,7 @@
 #include "dccconfig.h"
 #include "ircchannel.h"
 #include "ircuser.h"
+#include "mcpclientrelay.h"
 #include "mcptokenmanager.h"
 #include "message.h"
 #include "messagemodel.h"
@@ -53,6 +54,7 @@
 #include "networkconfig.h"
 #include "networkmodel.h"
 #include "quassel.h"
+#include "remotepeer.h"
 #include "signalproxy.h"
 #include "transfermodel.h"
 #include "util.h"
@@ -117,6 +119,25 @@ Client::Client(std::unique_ptr<AbstractUi> ui, QObject* parent)
     p->synchronize(backlogManager());
     p->synchronize(coreInfo());
     p->synchronize(_ircListHelper);
+
+    if (Quassel::isOptionSet("mcp-passthrough-port")) {
+        bool validPort = false;
+        const auto port = Quassel::optionValue("mcp-passthrough-port").toUShort(&validPort);
+        auto* relay = new McpClientRelay(p, this);
+        if (validPort && relay->listen(port)) {
+            _mcpClientRelay = relay;
+            connect(coreConnection(), &CoreConnection::stateChanged, relay, [this, connection = coreConnection(), relay](CoreConnection::ConnectionState state) {
+                auto* peer = state == CoreConnection::Synchronized ? qobject_cast<RemotePeer*>(connection->peer().data()) : nullptr;
+                relay->setPeer(peer, connection->currentAccount());
+                emit mcpPassthroughEndpointChanged();
+            });
+            qInfo() << "MCP passthrough is listening on loopback port" << relay->port();
+        }
+        else {
+            qWarning() << "Could not start MCP passthrough on the requested loopback port";
+            delete relay;
+        }
+    }
 
     coreAccountModel()->load();
     coreConnection()->init();
@@ -689,6 +710,12 @@ void Client::corePasswordChanged(PeerPtr, bool success)
     if (success)
         coreAccountModel()->save();
     emit passwordChanged(success);
+}
+
+QString Client::mcpPassthroughEndpoint()
+{
+    const auto* relay = instanceOrNull() ? instanceOrNull()->_mcpClientRelay : nullptr;
+    return relay ? relay->endpoint() : QString();
 }
 
 McpTokenManager* Client::mcpTokenManager()

@@ -41,6 +41,7 @@ class MessageModel;
 class AbstractMessageProcessor;
 
 class AdminManager;
+class McpClientRelay;
 class McpTokenManager;
 
 class Identity;
@@ -173,6 +174,7 @@ public:
     static void kickClient(int peerId);
 
     static McpTokenManager* mcpTokenManager();
+    static QString mcpPassthroughEndpoint();
     static AdminManager* adminManager();
 
     void displayIgnoreList(QString ignoreRule) { emit showIgnoreList(ignoreRule); }
@@ -211,6 +213,7 @@ signals:
 
     void connected();
     void disconnected();
+    void mcpPassthroughEndpointChanged();
     void coreConnectionStateChanged(bool);
 
     /**
@@ -330,6 +333,7 @@ private:
     NetworkConfig* _networkConfig{nullptr};
     ClientIgnoreListManager* _ignoreListManager{nullptr};
     HighlightRuleManager* _highlightRuleManager{nullptr};
+    McpClientRelay* _mcpClientRelay{nullptr};
     McpTokenManager* _mcpTokenManager{nullptr};
     AdminManager* _adminManager{nullptr};
     ClientTransferManager* _transferManager{nullptr};
