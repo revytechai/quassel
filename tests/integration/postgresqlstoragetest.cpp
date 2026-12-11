@@ -268,7 +268,7 @@ namespace {
 void configureMigrationWorker(QProcess& worker, const PostgreSqlTestConfig& config, const QString& databaseName, const QString& configDir)
 {
     auto env = QProcessEnvironment::systemEnvironment();
-    for (const char* key : {"GTEST_REPEAT", "GTEST_TOTAL_SHARDS", "GTEST_SHARD_INDEX", "GTEST_SHARD_STATUS_FILE"})
+    for (const char* key : {"GTEST_REPEAT", "GTEST_TOTAL_SHARDS", "GTEST_SHARD_INDEX", "GTEST_SHARD_STATUS_FILE", "GTEST_OUTPUT"})
         env.remove(QString::fromLatin1(key));
     env.insert("QUASSEL_PG_MIGRATION_WORKER", "1");
     env.insert("DB_BACKEND", "PostgreSQL");

@@ -70,7 +70,7 @@ namespace {
 ::testing::AssertionResult startMigrationCore(const QString& configDir, bool expectReady)
 {
     auto env = QProcessEnvironment::systemEnvironment();
-    for (const char* variable : {"GTEST_REPEAT", "GTEST_TOTAL_SHARDS", "GTEST_SHARD_INDEX", "GTEST_SHARD_STATUS_FILE", "GTEST_COLOR"})
+    for (const char* variable : {"GTEST_REPEAT", "GTEST_TOTAL_SHARDS", "GTEST_SHARD_INDEX", "GTEST_SHARD_STATUS_FILE", "GTEST_COLOR", "GTEST_OUTPUT"})
         env.remove(QString::fromLatin1(variable));
     env.insert("QUASSEL_SQLITE_MIGRATION_WORKER", expectReady ? "ready" : "failure");
     env.insert("DB_BACKEND", "SQLite");
