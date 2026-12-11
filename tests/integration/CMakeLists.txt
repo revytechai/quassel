@@ -10,3 +10,9 @@ target_include_directories(McpLiveTransportTest PRIVATE
     ${CMAKE_BINARY_DIR}/src/qtui/quassel_qtui_autogen/include
     ${CMAKE_SOURCE_DIR}/src/qtui/settingspages
 )
+
+quassel_add_test(McpRelayTlsTest LIBRARIES Quassel::Client Quassel::Core Quassel::Test::Util)
+set_tests_properties(McpRelayTlsTest PROPERTIES
+    ENVIRONMENT "GTEST_FILTER=McpRelayTlsTest.*"
+    SKIP_REGULAR_EXPRESSION "The TLS relay test requires"
+)
