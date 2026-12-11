@@ -20,13 +20,29 @@
 
 #include "testglobal.h"
 
+#include <QRegularExpression>
+#include <QScopeGuard>
 #include <QSqlDatabase>
+#include <QSqlError>
+#include <QSqlQuery>
 #include <QThread>
 #include <QUuid>
 
 #include "core.h"
 #include "networkencodingchecks.h"
 #include "integrationtestsupport.h"
+
+namespace {
+
+thread_local QStringList* capturedSqlMessages = nullptr;
+
+void captureSqlMessages(QtMsgType, const QMessageLogContext&, const QString& message)
+{
+    if (capturedSqlMessages)
+        capturedSqlMessages->append(message);
+}
+
+}  // namespace
 
 class SqliteStorageTest : public ::testing::Test
 {
@@ -81,4 +97,38 @@ TEST_F(SqliteStorageTest, removesConnectionWhenWorkerFinishes)
     ASSERT_TRUE(userId.isValid());
     ASSERT_EQ(workerConnections.size(), 1);
     EXPECT_FALSE(QSqlDatabase::contains(workerConnections.first()));
+}
+
+TEST_F(SqliteStorageTest, failureLogsKeepQueryTagAndCodeWithoutValues)
+{
+    const UserId userId = Core::getUserId(_userName);
+    ASSERT_TRUE(userId.isValid());
+
+    const auto connections = QSqlDatabase::connectionNames().filter(QStringLiteral("quassel_QSQLITE_con_"));
+    ASSERT_EQ(connections.size(), 1);
+    QSqlQuery trigger(QSqlDatabase::database(connections.first()));
+    ASSERT_TRUE(trigger.exec("CREATE TEMP TRIGGER reject_network_for_log_test BEFORE INSERT ON main.network "
+                            "BEGIN SELECT RAISE(ABORT, 'driver-detail-marker'); END"))
+        << qPrintable(trigger.lastError().text());
+    const auto removeTrigger = qScopeGuard([&trigger] { trigger.exec("DROP TRIGGER temp.reject_network_for_log_test"); });
+
+    NetworkInfo network;
+    network.networkName = QStringLiteral("bound-value-marker");
+    QStringList messages;
+    {
+        capturedSqlMessages = &messages;
+        const auto previousHandler = qInstallMessageHandler(captureSqlMessages);
+        const auto restoreHandler = qScopeGuard([previousHandler] {
+            qInstallMessageHandler(previousHandler);
+            capturedSqlMessages = nullptr;
+        });
+        EXPECT_FALSE(Core::createNetwork(userId, network));
+    }
+
+    const QString output = messages.join(QLatin1Char{'\n'});
+    EXPECT_TRUE(output.contains(QStringLiteral("SQL query failed: insert_network")));
+    EXPECT_TRUE(output.contains(QRegularExpression(QStringLiteral("SQL error code: \"(?:19|1811)\""))));
+    EXPECT_FALSE(output.contains(QStringLiteral("bound-value-marker")));
+    EXPECT_FALSE(output.contains(QStringLiteral("driver-detail-marker")));
+    EXPECT_FALSE(output.contains(QStringLiteral("INSERT INTO")));
 }

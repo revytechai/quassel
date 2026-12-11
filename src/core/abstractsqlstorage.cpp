@@ -20,14 +20,14 @@
 
 #include "abstractsqlstorage.h"
 
+#include <algorithm>
 #include <atomic>
 
 #include <QDir>
 #include <QFileInfo>
 #include <QMutexLocker>
-#include <QSqlDriver>
+#include <QScopeGuard>
 #include <QSqlError>
-#include <QSqlField>
 #include <QSqlQuery>
 #include <QThread>
 
@@ -111,7 +111,7 @@ void AbstractSqlStorage::dbConnect(QSqlDatabase& db)
 {
     if (!db.open()) {
         qWarning() << "Unable to open database" << displayName() << "for thread" << QThread::currentThread();
-        qWarning() << "-" << db.lastError().text();
+        qWarning() << "SQL error code:" << detail::sqlErrorCode(db.lastError());
     }
     else {
         if (!initDbSession(db)) {
@@ -131,7 +131,7 @@ Storage::State AbstractSqlStorage::init(const QVariantMap& settings, const QProc
     if (!db.isValid() || !db.isOpen())
         return NotAvailable;
 
-    const int installedVersion = installedSchemaVersion();
+    const int installedVersion = installedSchemaVersion(db);
     if (installedVersion == SchemaMissing) {
         qCritical() << "Storage Schema is missing!";
         return NeedsSetup;
@@ -151,7 +151,7 @@ Storage::State AbstractSqlStorage::init(const QVariantMap& settings, const QProc
                                    .arg(installedVersion)
                                    .arg(schemaVersion()));
         emit dbUpgradeInProgress(true);
-        auto upgradeResult = upgradeDb(installedVersion);
+        auto upgradeResult = upgradeDb(db, installedVersion);
         emit dbUpgradeInProgress(false);
         if (!upgradeResult) {
             qWarning() << qPrintable(tr("Upgrade failed..."));
@@ -217,7 +217,7 @@ bool AbstractSqlStorage::setup(const QVariantMap& settings, const QProcessEnviro
     }
 
     if (!db.transaction()) {
-        qCritical() << "Unable to start database setup transaction:" << db.lastError().text();
+        qCritical() << "Unable to start database setup transaction. SQL error code:" << detail::sqlErrorCode(db.lastError());
         return false;
     }
 
@@ -237,7 +237,7 @@ bool AbstractSqlStorage::setup(const QVariantMap& settings, const QProcessEnviro
     }
 
     if (!db.commit()) {
-        qCritical() << "Unable to commit database setup transaction:" << db.lastError().text();
+        qCritical() << "Unable to commit database setup transaction. SQL error code:" << detail::sqlErrorCode(db.lastError());
         db.rollback();
         return false;
     }
@@ -255,94 +255,77 @@ std::vector<AbstractSqlStorage::SqlQueryResource> AbstractSqlStorage::upgradeQue
     return queries;
 }
 
-bool AbstractSqlStorage::upgradeDb(int installedVersion)
+bool AbstractSqlStorage::upgradeDb(QSqlDatabase& db, int installedVersion)
 {
-    if (schemaVersion() <= installedVersion)
-        return true;
-
-    QSqlDatabase db = logDb();
-
-    // TODO: For databases that support it (e.g. almost only PostgreSQL), wrap upgrades in a
-    // transaction.  This will need careful testing of potential additional space requirements and
-    // any database modifications that might not be allowed in a transaction.
-
-    // Check if we're resuming an interrupted multi-step upgrade: is an upgrade step stored?
-    const QString previousLaunchUpgradeStep = schemaVersionUpgradeStep();
-    bool resumingUpgrade = !previousLaunchUpgradeStep.isEmpty();
-
-    for (int ver = installedVersion + 1; ver <= schemaVersion(); ver++) {
-        for (const auto& queryResource : upgradeQueries(ver)) {
-            if (resumingUpgrade) {
-                // An upgrade was interrupted.  Check if this matches the the last successful query.
-                if (previousLaunchUpgradeStep == queryResource.queryFilename) {
-                    // Found the matching query!
-                    qInfo() << qPrintable(QString("Resuming interrupted upgrade for schema version %1 (last step: %2)")
-                                          .arg(QString::number(ver), previousLaunchUpgradeStep));
-
-                    // Stop searching for queries
-                    resumingUpgrade = false;
-                    // Continue past the previous query with the next not-yet-tried query
-                    continue;
-                }
-                else {
-                    // Not yet matched, keep looking
-                    continue;
-                }
-            }
-
-            // Run the upgrade query
-            QSqlQuery query(db);
-            const bool executed = query.exec(queryResource.queryString);
-            if (!watchQuery(query) || !executed) {
-                qCritical() << qPrintable(QString("Unable to upgrade Logging Backend!  Upgrade query in schema version %1 failed (step: %2).")
-                                          .arg(QString::number(ver), queryResource.queryFilename));
-                return false;
-            }
-            // SQLite schema 1 replaces the table that stores the checkpoint.
-            if (displayName() == QLatin1String{"SQLite"} && ver == 1
-                && queryResource.queryFilename == QLatin1String{"upgrade_000_drop_coreinfo"})
-                continue;
-
-            if (!setSchemaVersionUpgradeStep(db, queryResource.queryFilename)) {
-                qCritical() << "Unable to record the completed database upgrade step" << queryResource.queryFilename
-                            << "for schema version" << ver;
-                return false;
-            }
-        }
-
-        if (resumingUpgrade) {
-            // Something went wrong and the last successful SQL query to resume from couldn't be
-            // found.
-            // 1.  The storage of successful query glitched, or the database was manually changed
-            // 2.  Quassel changed the filenames of upgrade queries, and the local Quassel core
-            //     version was replaced during an interrupted schema upgrade
-            //
-            // Both are unlikely, but it's a good idea to handle it anyways.
-
-            qCritical() << qPrintable(QString("Unable to resume interrupted upgrade in Logging "
-                                              "Backend!  Missing upgrade step in schema version %1 "
-                                              "(expected step: %2)")
-                                      .arg(QString::number(ver), previousLaunchUpgradeStep));
+    for (int version = installedVersion + 1; version <= schemaVersion(); ++version) {
+        if (!beginSchemaUpgrade(db)) {
+            qCritical() << "Unable to begin schema upgrade for version" << version;
             return false;
         }
+        auto rollback = qScopeGuard([&db] { db.rollback(); });
 
-        // Update the schema version for each intermediate step and mark the step as done.  This
-        // ensures that any interrupted upgrades have a greater chance of resuming correctly after
-        // core restart.
-        //
-        // Almost all databases make single queries atomic (fully works or fully fails, no partial),
-        // and with many of the longest migrations being a single query, this makes upgrade
-        // interruptions much more likely to leave the database in a valid intermediate schema
-        // version.
-        if (!updateSchemaVersion(ver)) {
-            // Updating the schema version failed, bail out
-            qCritical() << "Unable to upgrade Logging Backend!  Setting schema version" << ver << "failed.";
+        // Check again after acquiring the write lock. Another Core may have upgraded
+        // the database while this instance was waiting.
+        if (installedSchemaVersion(db) != version - 1) {
+            qCritical() << "The schema version changed before upgrade to version" << version;
+            return false;
+        }
+        if (!applySchemaUpgrade(db, version) || !updateSchemaVersion(db, version))
+            return false;
+        if (!db.commit()) {
+            qCritical() << "Unable to commit schema upgrade for version" << version << detail::sqlErrorCode(db.lastError());
+            return false;
+        }
+        rollback.dismiss();
+    }
+    return true;
+}
+
+bool AbstractSqlStorage::applySchemaUpgrade(const QSqlDatabase& db, int version)
+{
+    QString checkpoint;
+    if (!readSchemaUpgradeCheckpoint(db, version - 1, checkpoint))
+        return false;
+
+    const auto queries = upgradeQueries(version);
+    auto queryResource = queries.begin();
+    if (!checkpoint.isEmpty()) {
+        queryResource = std::find_if(queries.begin(), queries.end(), [&checkpoint](const SqlQueryResource& resource) {
+            return resource.queryFilename == checkpoint;
+        });
+        if (queryResource == queries.end()) {
+            qCritical() << "The saved checkpoint does not belong to schema version" << version;
+            return false;
+        }
+        ++queryResource;
+        qInfo() << "Resuming previously checkpointed schema upgrade to version" << version;
+    }
+
+    for (; queryResource != queries.end(); ++queryResource) {
+        QSqlQuery query(db);
+        const bool executed = query.exec(queryResource->queryString);
+        if (!watchQuery(query) || !executed) {
+            qCritical() << "Schema upgrade failed at version" << version << "step" << queryResource->queryFilename;
             return false;
         }
     }
-
-    // If we made it here, everything seems to have worked!
     return true;
+}
+
+bool AbstractSqlStorage::readSchemaUpgradeCheckpoint(const QSqlDatabase& db, int, QString& checkpoint)
+{
+    QSqlQuery query(db);
+    const bool executed = query.exec("SELECT value FROM coreinfo WHERE key = 'schemaupgradestep'");
+    if (!watchQuery(query) || !executed)
+        return false;
+    if (query.next()) {
+        if (query.value(0).isNull()) {
+            qCritical() << "The saved schema upgrade checkpoint is invalid.";
+            return false;
+        }
+        checkpoint = query.value(0).toString();
+    }
+    return watchQuery(query);
 }
 
 bool AbstractSqlStorage::setupSchemaVersion(const QSqlDatabase& db, int version)
@@ -357,63 +340,21 @@ bool AbstractSqlStorage::setupSchemaVersion(const QSqlDatabase& db, int version)
     return watchQuery(query) && executed;
 }
 
-bool AbstractSqlStorage::updateSchemaVersion(int newVersion)
+bool AbstractSqlStorage::updateSchemaVersion(const QSqlDatabase& db, int newVersion)
 {
-    QSqlDatabase db = logDb();
-    if (!beginTransaction(db)) {
-        qCritical() << "Unable to start schema version update:" << db.lastError().text();
-        return false;
-    }
-
     QSqlQuery query(db);
     if (!query.prepare("UPDATE coreinfo SET value = :version WHERE key = 'schemaversion'")) {
         watchQuery(query);
-        db.rollback();
         return false;
     }
     query.bindValue(":version", newVersion);
     const bool executed = executeSchemaQuery(query);
     if (!watchQuery(query) || !executed || query.numRowsAffected() != 1) {
         qCritical() << "Unable to update the schema version row.";
-        db.rollback();
         return false;
     }
-
-    if (!setSchemaVersionUpgradeStep(db, QStringLiteral(""))) {
-        db.rollback();
-        return false;
-    }
-
-    if (!db.commit()) {
-        qCritical() << "Unable to commit schema version update:" << db.lastError().text();
-        db.rollback();
-        return false;
-    }
-    return true;
-}
-
-bool AbstractSqlStorage::setSchemaVersionUpgradeStep(const QSqlDatabase& db, const QString& upgradeQuery)
-{
-    QSqlQuery query(db);
-    if (!query.prepare("UPDATE coreinfo SET value = :upgradestep WHERE key = 'schemaupgradestep'")) {
-        watchQuery(query);
-        return false;
-    }
-    query.bindValue(":upgradestep", upgradeQuery);
-    const bool updated = executeSchemaQuery(query);
-    if (!watchQuery(query) || !updated)
-        return false;
-    if (query.numRowsAffected() != 0)
-        return query.numRowsAffected() == 1;
-
-    // The key may be absent in databases created by Quassel 0.13.0 and older.
-    if (!query.prepare("INSERT INTO coreinfo (key, value) VALUES ('schemaupgradestep', :upgradestep)")) {
-        watchQuery(query);
-        return false;
-    }
-    query.bindValue(":upgradestep", upgradeQuery);
-    const bool inserted = executeSchemaQuery(query);
-    return watchQuery(query) && inserted && query.numRowsAffected() == 1;
+    const bool cleared = query.exec("DELETE FROM coreinfo WHERE key = 'schemaupgradestep'");
+    return watchQuery(query) && cleared;
 }
 
 int AbstractSqlStorage::schemaVersion()
@@ -442,13 +383,6 @@ int AbstractSqlStorage::schemaVersion()
 }
 
 
-QString AbstractSqlStorage::schemaVersionUpgradeStep()
-{
-    // By default, assume there's no pending upgrade
-    return {};
-}
-
-
 QString AbstractSqlStorage::bindableCodec(const QByteArray& codec)
 {
     QString name = QString(codec);
@@ -456,53 +390,17 @@ QString AbstractSqlStorage::bindableCodec(const QByteArray& codec)
 }
 
 
-bool AbstractSqlStorage::watchQuery(QSqlQuery& query)
+bool AbstractSqlStorage::watchQuery(const QSqlQuery& query, const char* operation)
 {
-    bool queryError = query.lastError().isValid();
-    if (queryError || _debug) {
-        if (queryError)
-            qCritical() << "unhandled Error in QSqlQuery!";
-        qCritical() << "                  last Query:\n" << qPrintable(query.lastQuery());
-        qCritical() << "              executed Query:\n" << qPrintable(query.executedQuery());
-        const QVariantList boundValues = query.boundValues();
-        const QStringList boundValueNames = detail::sqlBoundValueNamesCompat(query, 0);
-        QStringList valueStrings;
-        for (qsizetype i = 0; i < boundValues.size(); ++i) {
-            const QVariant& boundValue = boundValues.at(i);
-            const QString boundValueName = i < boundValueNames.size() ? boundValueNames.at(i) : QString::number(i);
-            QString value;
-            QSqlField field;
-            if (query.driver()) {
-                // let the driver do the formatting
-                field.setMetaType(boundValue.metaType());
-                if (boundValue.isNull())
-                    field.clear();
-                else
-                    field.setValue(boundValue);
-                value = query.driver()->formatValue(field);
-            }
-            else {
-                switch (boundValue.typeId()) {
-                case QMetaType::UnknownType:
-                    value = "NULL";
-                    break;
-                case QMetaType::Int:
-                    value = boundValue.toString();
-                    break;
-                default:
-                    value = QString("'%1'").arg(boundValue.toString());
-                }
-            }
-            valueStrings << QString("%1=%2").arg(boundValueName, value);
-        }
-        qCritical() << "                bound Values:" << qPrintable(valueStrings.join(", "));
-        qCritical() << "                  Error Code:" << qPrintable(query.lastError().nativeErrorCode());
-        qCritical() << "               Error Message:" << qPrintable(query.lastError().text());
-        qCritical() << "              Driver Message:" << qPrintable(query.lastError().driverText());
-        qCritical() << "                  DB Message:" << qPrintable(query.lastError().databaseText());
-
-        return !queryError;
+    const char* label = operation ? operation : "statement";
+    const QSqlError error = query.lastError();
+    // Statements may contain interpolated parameters, and driver errors may echo row values.
+    if (error.isValid()) {
+        qCritical() << "SQL query failed:" << label << "SQL error code:" << detail::sqlErrorCode(error) << "type:" << error.type();
+        return false;
     }
+    if (_debug)
+        qDebug() << "SQL query succeeded:" << label;
     return true;
 }
 
@@ -570,29 +468,10 @@ QString AbstractSqlMigrator::migrationObject(MigrationObject moType)
     return QString();
 }
 
-QVariantList AbstractSqlMigrator::boundValues()
-{
-    QVariantList values;
-    if (!_query)
-        return values;
-
-    int numValues = _query->boundValues().count();
-    for (int i = 0; i < numValues; i++) {
-        values << _query->boundValue(i);
-    }
-    return values;
-}
-
 void AbstractSqlMigrator::dumpStatus()
 {
-    qWarning() << "  executed Query:";
-    qWarning() << qPrintable(executedQuery());
-    qWarning() << "  bound Values:";
-    QList<QVariant> list = boundValues();
-    for (int i = 0; i < list.size(); ++i)
-        qWarning() << i << ": " << list.at(i).toString().toLatin1().data();
-    qWarning() << "  Error Code:" << qPrintable(lastError().nativeErrorCode());
-    qWarning() << "  Error Message:" << lastError().text();
+    const QSqlError error = lastError();
+    qWarning() << "SQL migration query failed. SQL error code:" << detail::sqlErrorCode(error) << "type:" << error.type();
 }
 
 // ========================================

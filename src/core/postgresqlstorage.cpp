@@ -20,6 +20,8 @@
 
 #include "postgresqlstorage.h"
 
+#include <type_traits>
+
 #include <QByteArray>
 #include <QDataStream>
 #include <QSqlDriver>
@@ -35,6 +37,22 @@ QSqlQuery execQuery(const QSqlDatabase& db, const QString& statement)
     QSqlQuery query(db);
     query.exec(statement);
     return query;
+}
+
+Message readMessage(const QSqlQuery& query, const BufferInfo& buffer, int timestampColumn)
+{
+    // QPSQL returns the timestamp as a QDateTime, which is normalized to UTC.
+    Message message(query.value(timestampColumn).toDateTime().toUTC(),
+                    buffer,
+                    Message::Type(query.value(timestampColumn + 1).toInt()),
+                    query.value(timestampColumn + 7).toString(),
+                    query.value(timestampColumn + 3).toString(),
+                    query.value(timestampColumn + 4).toString(),
+                    query.value(timestampColumn + 5).toString(),
+                    query.value(timestampColumn + 6).toString(),
+                    Message::Flags{query.value(timestampColumn + 2).toInt()});
+    message.setMsgId(query.value(0).toLongLong());
+    return message;
 }
 
 }  // namespace
@@ -160,22 +178,21 @@ void PostgreSqlStorage::setConnectionProperties(const QVariantMap& properties, c
     }
 }
 
-int PostgreSqlStorage::installedSchemaVersion()
+int PostgreSqlStorage::installedSchemaVersion(const QSqlDatabase& db)
 {
-    QSqlDatabase db = logDb();
     QSqlQuery query(db);
     if (!query.exec(QStringLiteral("SELECT value FROM coreinfo WHERE key = 'schemaversion'"))) {
         const QString sqlState = query.lastError().nativeErrorCode();
         if (sqlState == QLatin1String{"42P01"})  // undefined_table
             return SchemaMissing;
         if (sqlState != QLatin1String{"42703"}) {  // undefined_column
-            qCritical() << "Unable to read PostgreSQL schema version:" << query.lastError().text();
+            qCritical() << "Unable to read PostgreSQL schema version (SQL error code):" << detail::sqlErrorCode(query.lastError());
             return SchemaInvalid;
         }
 
         // Legacy schemas stored their version in a dedicated column.
         if (!query.exec(QStringLiteral("SELECT MAX(version) FROM coreinfo"))) {
-            qCritical() << "Unable to read legacy PostgreSQL schema version:" << query.lastError().text();
+            qCritical() << "Unable to read legacy PostgreSQL schema version (SQL error code):" << detail::sqlErrorCode(query.lastError());
             return SchemaInvalid;
         }
     }
@@ -192,17 +209,16 @@ int PostgreSqlStorage::installedSchemaVersion()
     return SchemaInvalid;
 }
 
-QString PostgreSqlStorage::schemaVersionUpgradeStep()
+bool PostgreSqlStorage::beginSchemaUpgrade(QSqlDatabase& db)
 {
-    QSqlQuery query(logDb());
-    query.prepare("SELECT value FROM coreinfo WHERE key = 'schemaupgradestep'");
-    safeExec(query);
-    watchQuery(query);
-    if (query.first())
-        return query.value(0).toString();
-
-    // Fall back to the default value
-    return AbstractSqlStorage::schemaVersionUpgradeStep();
+    if (!beginTransaction(db))
+        return false;
+    QSqlQuery query(db);
+    const bool locked = query.exec("LOCK TABLE coreinfo IN SHARE ROW EXCLUSIVE MODE");
+    if (watchQuery(query) && locked)
+        return true;
+    db.rollback();
+    return false;
 }
 
 UserId PostgreSqlStorage::addUser(const QString& user, const QString& password, const QString& authenticator)
@@ -447,7 +463,6 @@ IdentityId PostgreSqlStorage::createIdentity(UserId user, CoreIdentity& identity
     QSqlDatabase db = logDb();
     if (!beginTransaction(db)) {
         qWarning() << "PostgreSqlStorage::createIdentity(): Unable to start Transaction!";
-        qWarning() << " -" << qPrintable(db.lastError().text());
         return identityId;
     }
 
@@ -500,9 +515,8 @@ IdentityId PostgreSqlStorage::createIdentity(UserId user, CoreIdentity& identity
         }
     }
 
-    if (!db.commit()) {
+    if (!commitTransaction(db)) {
         qWarning() << "PostgreSqlStorage::createIdentity(): committing data failed!";
-        qWarning() << " -" << qPrintable(db.lastError().text());
         return {};
     }
     return identityId;
@@ -513,7 +527,6 @@ bool PostgreSqlStorage::updateIdentity(UserId user, const CoreIdentity& identity
     QSqlDatabase db = logDb();
     if (!beginTransaction(db)) {
         qWarning() << "PostgreSqlStorage::updateIdentity(): Unable to start Transaction!";
-        qWarning() << " -" << qPrintable(db.lastError().text());
         return false;
     }
 
@@ -580,9 +593,8 @@ bool PostgreSqlStorage::updateIdentity(UserId user, const CoreIdentity& identity
         }
     }
 
-    if (!db.commit()) {
+    if (!commitTransaction(db)) {
         qWarning() << "PostgreSqlStorage::updateIdentity(): committing data failed!";
-        qWarning() << " -" << qPrintable(db.lastError().text());
         return false;
     }
     return true;
@@ -593,7 +605,6 @@ void PostgreSqlStorage::removeIdentity(UserId user, IdentityId identityId)
     QSqlDatabase db = logDb();
     if (!beginTransaction(db)) {
         qWarning() << "PostgreSqlStorage::removeIdentity(): Unable to start Transaction!";
-        qWarning() << " -" << qPrintable(db.lastError().text());
         return;
     }
 
@@ -617,7 +628,6 @@ std::vector<CoreIdentity> PostgreSqlStorage::identities(UserId user)
     QSqlDatabase db = logDb();
     if (!beginReadOnlyTransaction(db)) {
         qWarning() << "PostgreSqlStorage::identites(): cannot start read only transaction!";
-        qWarning() << " -" << qPrintable(db.lastError().text());
         return identities;
     }
 
@@ -675,7 +685,6 @@ NetworkId PostgreSqlStorage::createNetwork(UserId user, const NetworkInfo& info)
     QSqlDatabase db = logDb();
     if (!beginTransaction(db)) {
         qWarning() << "PostgreSqlStorage::createNetwork(): failed to begin transaction!";
-        qWarning() << " -" << qPrintable(db.lastError().text());
         return false;
     }
 
@@ -710,9 +719,8 @@ NetworkId PostgreSqlStorage::createNetwork(UserId user, const NetworkInfo& info)
         }
     }
 
-    if (!db.commit()) {
+    if (!commitTransaction(db)) {
         qWarning() << "PostgreSqlStorage::createNetwork(): committing data failed!";
-        qWarning() << " -" << qPrintable(db.lastError().text());
         return {};
     }
     return networkId;
@@ -770,7 +778,6 @@ bool PostgreSqlStorage::updateNetwork(UserId user, const NetworkInfo& info)
     QSqlDatabase db = logDb();
     if (!beginTransaction(db)) {
         qWarning() << "PostgreSqlStorage::updateNetwork(): failed to begin transaction!";
-        qWarning() << " -" << qPrintable(db.lastError().text());
         return false;
     }
 
@@ -811,9 +818,8 @@ bool PostgreSqlStorage::updateNetwork(UserId user, const NetworkInfo& info)
         }
     }
 
-    if (!db.commit()) {
+    if (!commitTransaction(db)) {
         qWarning() << "PostgreSqlStorage::updateNetwork(): committing data failed!";
-        qWarning() << " -" << qPrintable(db.lastError().text());
         return false;
     }
     return true;
@@ -824,7 +830,6 @@ bool PostgreSqlStorage::removeNetwork(UserId user, const NetworkId& networkId)
     QSqlDatabase db = logDb();
     if (!beginTransaction(db)) {
         qWarning() << "PostgreSqlStorage::removeNetwork(): cannot start transaction!";
-        qWarning() << " -" << qPrintable(db.lastError().text());
         return false;
     }
 
@@ -852,7 +857,6 @@ std::vector<NetworkInfo> PostgreSqlStorage::networks(UserId user)
     QSqlDatabase db = logDb();
     if (!beginReadOnlyTransaction(db)) {
         qWarning() << "PostgreSqlStorage::networks(): cannot start read only transaction!";
-        qWarning() << " -" << qPrintable(db.lastError().text());
         return nets;
     }
 
@@ -935,15 +939,10 @@ std::vector<NetworkId> PostgreSqlStorage::connectedNetworks(UserId user)
     QSqlDatabase db = logDb();
     if (!beginReadOnlyTransaction(db)) {
         qWarning() << "PostgreSqlStorage::connectedNetworks(): cannot start read only transaction!";
-        qWarning() << " -" << qPrintable(db.lastError().text());
         return connectedNets;
     }
 
-    QSqlQuery query(db);
-    query.prepare(queryString("select_connected_networks"));
-    query.bindValue(":userid", user.toInt());
-    safeExec(query);
-    watchQuery(query);
+    QSqlQuery query = readUserQuery(db, "select_connected_networks", user);
 
     while (query.next()) {
         connectedNets.emplace_back(query.value(0).toInt());
@@ -971,16 +970,10 @@ QHash<QString, QString> PostgreSqlStorage::persistentChannels(UserId user, const
     QSqlDatabase db = logDb();
     if (!beginReadOnlyTransaction(db)) {
         qWarning() << "PostgreSqlStorage::persistentChannels(): cannot start read only transaction!";
-        qWarning() << " -" << qPrintable(db.lastError().text());
         return persistentChans;
     }
 
-    QSqlQuery query(db);
-    query.prepare(queryString("select_persistent_channels"));
-    query.bindValue(":userid", user.toInt());
-    query.bindValue(":networkid", networkId.toInt());
-    safeExec(query);
-    watchQuery(query);
+    QSqlQuery query = readUserQuery(db, "select_persistent_channels", user, networkId);
 
     while (query.next()) {
         persistentChans[query.value(0).toString()] = query.value(1).toString();
@@ -1069,7 +1062,6 @@ BufferInfo PostgreSqlStorage::bufferInfo(UserId user, const NetworkId& networkId
     QSqlDatabase db = logDb();
     if (!beginTransaction(db)) {
         qWarning() << "PostgreSqlStorage::bufferInfo(): cannot start read only transaction!";
-        qWarning() << " -" << qPrintable(db.lastError().text());
         return {};
     }
 
@@ -1084,12 +1076,7 @@ BufferInfo PostgreSqlStorage::bufferInfo(UserId user, const NetworkId& networkId
     if (query.first()) {
         BufferInfo bufferInfo = BufferInfo(query.value(0).toInt(), networkId, (BufferInfo::Type)query.value(1).toInt(), 0, buffer);
         if (query.next()) {
-            qCritical() << "PostgreSqlStorage::bufferInfo(): received more then one Buffer!";
-            qCritical() << "         Query:" << query.lastQuery();
-            qCritical() << "  bound Values:";
-            const QVariantList list = query.boundValues();
-            for (int i = 0; i < list.size(); ++i)
-                qCritical() << i << ":" << list.at(i).toString().toLatin1().data();
+            qCritical() << "PostgreSQL select_bufferByName returned more than one buffer.";
             Q_ASSERT(false);
         }
         db.commit();
@@ -1155,16 +1142,10 @@ std::vector<BufferInfo> PostgreSqlStorage::requestBuffers(UserId user)
     QSqlDatabase db = logDb();
     if (!beginReadOnlyTransaction(db)) {
         qWarning() << "PostgreSqlStorage::requestBuffers(): cannot start read only transaction!";
-        qWarning() << " -" << qPrintable(db.lastError().text());
         return bufferlist;
     }
 
-    QSqlQuery query(db);
-    query.prepare(queryString("select_buffers"));
-    query.bindValue(":userid", user.toInt());
-
-    safeExec(query);
-    watchQuery(query);
+    QSqlQuery query = readUserQuery(db, "select_buffers", user);
     while (query.next()) {
         bufferlist.emplace_back(query.value(0).toInt(),
                                 query.value(1).toInt(),
@@ -1183,17 +1164,10 @@ std::vector<BufferId> PostgreSqlStorage::requestBufferIdsForNetwork(UserId user,
     QSqlDatabase db = logDb();
     if (!beginReadOnlyTransaction(db)) {
         qWarning() << "PostgreSqlStorage::requestBufferIdsForNetwork(): cannot start read only transaction!";
-        qWarning() << " -" << qPrintable(db.lastError().text());
         return bufferList;
     }
 
-    QSqlQuery query(db);
-    query.prepare(queryString("select_buffers_for_network"));
-    query.bindValue(":networkid", networkId.toInt());
-    query.bindValue(":userid", user.toInt());
-
-    safeExec(query);
-    watchQuery(query);
+    QSqlQuery query = readUserQuery(db, "select_buffers_for_network", user, networkId);
     while (query.next()) {
         bufferList.emplace_back(query.value(0).toInt());
     }
@@ -1213,27 +1187,7 @@ bool PostgreSqlStorage::removeBuffer(const UserId& user, const BufferId& bufferI
     query.prepare(queryString("delete_buffer_for_bufferid"));
     query.bindValue(":userid", user.toInt());
     query.bindValue(":bufferid", bufferId.toInt());
-    safeExec(query);
-    if (!watchQuery(query)) {
-        db.rollback();
-        return false;
-    }
-
-    int numRows = query.numRowsAffected();
-    switch (numRows) {
-    case 0:
-        db.commit();
-        return false;
-    case 1:
-        db.commit();
-        return true;
-    default:
-        // there was more then one buffer deleted...
-        qWarning() << "PostgreSqlStorage::removeBuffer(): Userid" << user << "BufferId"
-                   << "caused deletion of" << numRows << "Buffers! Rolling back transaction...";
-        db.rollback();
-        return false;
-    }
+    return finishSingleBufferChange(db, query, "removeBuffer");
 }
 
 bool PostgreSqlStorage::renameBuffer(const UserId& user, const BufferId& bufferId, const QString& newName)
@@ -1250,27 +1204,26 @@ bool PostgreSqlStorage::renameBuffer(const UserId& user, const BufferId& bufferI
     query.bindValue(":buffercname", newName.toLower());
     query.bindValue(":userid", user.toInt());
     query.bindValue(":bufferid", bufferId.toInt());
+    return finishSingleBufferChange(db, query, "renameBuffer");
+}
+
+bool PostgreSqlStorage::finishSingleBufferChange(QSqlDatabase& db, QSqlQuery& query, const char* operation)
+{
     safeExec(query);
-    if (!watchQuery(query)) {
+    if (!watchQuery(query, operation)) {
         db.rollback();
         return false;
     }
 
-    int numRows = query.numRowsAffected();
-    switch (numRows) {
-    case 0:
+    const int rows = query.numRowsAffected();
+    if (rows == 0 || rows == 1) {
         db.commit();
-        return false;
-    case 1:
-        db.commit();
-        return true;
-    default:
-        // there was more then one buffer deleted...
-        qWarning() << "PostgreSqlStorage::renameBuffer(): Userid" << user << "BufferId"
-                   << "affected" << numRows << "Buffers! Rolling back transaction...";
-        db.rollback();
-        return false;
+        return rows == 1;
     }
+
+    qWarning() << "PostgreSQL" << operation << "affected" << rows << "buffers. Rolling back the transaction.";
+    db.rollback();
+    return false;
 }
 
 bool PostgreSqlStorage::mergeBuffersPermanently(const UserId& user, const BufferId& bufferId1, const BufferId& bufferId2)
@@ -1278,7 +1231,6 @@ bool PostgreSqlStorage::mergeBuffersPermanently(const UserId& user, const Buffer
     QSqlDatabase db = logDb();
     if (!beginTransaction(db)) {
         qWarning() << "PostgreSqlStorage::mergeBuffersPermanently(): cannot start transaction!";
-        qWarning() << " -" << qPrintable(db.lastError().text());
         return false;
     }
 
@@ -1323,32 +1275,37 @@ bool PostgreSqlStorage::mergeBuffersPermanently(const UserId& user, const Buffer
     return true;
 }
 
-QHash<BufferId, MsgId> PostgreSqlStorage::bufferLastMsgIds(UserId user)
+template<typename Value>
+QHash<BufferId, Value> PostgreSqlStorage::readBufferValues(UserId user, const char* statement)
 {
-    QHash<BufferId, MsgId> lastMsgHash;
-
+    QHash<BufferId, Value> result;
     QSqlDatabase db = logDb();
-    if (!beginReadOnlyTransaction(db)) {
-        qWarning() << "PostgreSqlStorage::bufferLastMsgIds(): cannot start read only transaction!";
-        qWarning() << " -" << qPrintable(db.lastError().text());
-        return lastMsgHash;
-    }
+    if (!beginReadOnlyTransaction(db))
+        return result;
 
     QSqlQuery query(db);
-    query.prepare(queryString("select_buffer_last_messages"));
+    query.prepare(queryString(QString::fromLatin1(statement)));
     query.bindValue(":userid", user.toInt());
     safeExec(query);
-    if (!watchQuery(query)) {
+    if (!watchQuery(query, statement)) {
         db.rollback();
-        return lastMsgHash;
+        return result;
     }
 
     while (query.next()) {
-        lastMsgHash[query.value(0).toInt()] = query.value(1).toLongLong();
+        if constexpr (std::is_same_v<Value, MsgId>)
+            result.insert(query.value(0).toInt(), query.value(1).toLongLong());
+        else
+            result.insert(query.value(0).toInt(), Value(query.value(1).toInt()));
     }
 
     db.commit();
-    return lastMsgHash;
+    return result;
+}
+
+QHash<BufferId, MsgId> PostgreSqlStorage::bufferLastMsgIds(UserId user)
+{
+    return readBufferValues<MsgId>(user, "select_buffer_last_messages");
 }
 
 void PostgreSqlStorage::setBufferLastSeenMsg(UserId user, const BufferId& bufferId, const MsgId& msgId)
@@ -1365,30 +1322,7 @@ void PostgreSqlStorage::setBufferLastSeenMsg(UserId user, const BufferId& buffer
 
 QHash<BufferId, MsgId> PostgreSqlStorage::bufferLastSeenMsgIds(UserId user)
 {
-    QHash<BufferId, MsgId> lastSeenHash;
-
-    QSqlDatabase db = logDb();
-    if (!beginReadOnlyTransaction(db)) {
-        qWarning() << "PostgreSqlStorage::bufferLastSeenMsgIds(): cannot start read only transaction!";
-        qWarning() << " -" << qPrintable(db.lastError().text());
-        return lastSeenHash;
-    }
-
-    QSqlQuery query(db);
-    query.prepare(queryString("select_buffer_lastseen_messages"));
-    query.bindValue(":userid", user.toInt());
-    safeExec(query);
-    if (!watchQuery(query)) {
-        db.rollback();
-        return lastSeenHash;
-    }
-
-    while (query.next()) {
-        lastSeenHash[query.value(0).toInt()] = query.value(1).toLongLong();
-    }
-
-    db.commit();
-    return lastSeenHash;
+    return readBufferValues<MsgId>(user, "select_buffer_lastseen_messages");
 }
 
 void PostgreSqlStorage::setBufferMarkerLineMsg(UserId user, const BufferId& bufferId, const MsgId& msgId)
@@ -1405,30 +1339,7 @@ void PostgreSqlStorage::setBufferMarkerLineMsg(UserId user, const BufferId& buff
 
 QHash<BufferId, MsgId> PostgreSqlStorage::bufferMarkerLineMsgIds(UserId user)
 {
-    QHash<BufferId, MsgId> markerLineHash;
-
-    QSqlDatabase db = logDb();
-    if (!beginReadOnlyTransaction(db)) {
-        qWarning() << "PostgreSqlStorage::bufferMarkerLineMsgIds(): cannot start read only transaction!";
-        qWarning() << " -" << qPrintable(db.lastError().text());
-        return markerLineHash;
-    }
-
-    QSqlQuery query(db);
-    query.prepare(queryString("select_buffer_markerlinemsgids"));
-    query.bindValue(":userid", user.toInt());
-    safeExec(query);
-    if (!watchQuery(query)) {
-        db.rollback();
-        return markerLineHash;
-    }
-
-    while (query.next()) {
-        markerLineHash[query.value(0).toInt()] = query.value(1).toLongLong();
-    }
-
-    db.commit();
-    return markerLineHash;
+    return readBufferValues<MsgId>(user, "select_buffer_markerlinemsgids");
 }
 
 void PostgreSqlStorage::setBufferActivity(UserId user, BufferId bufferId, Message::Types bufferActivity)
@@ -1445,30 +1356,7 @@ void PostgreSqlStorage::setBufferActivity(UserId user, BufferId bufferId, Messag
 
 QHash<BufferId, Message::Types> PostgreSqlStorage::bufferActivities(UserId user)
 {
-    QHash<BufferId, Message::Types> bufferActivityHash;
-
-    QSqlDatabase db = logDb();
-    if (!beginReadOnlyTransaction(db)) {
-        qWarning() << "PostgreSqlStorage::bufferActivities(): cannot start read only transaction!";
-        qWarning() << " -" << qPrintable(db.lastError().text());
-        return bufferActivityHash;
-    }
-
-    QSqlQuery query(db);
-    query.prepare(queryString("select_buffer_bufferactivities"));
-    query.bindValue(":userid", user.toInt());
-    safeExec(query);
-    if (!watchQuery(query)) {
-        db.rollback();
-        return bufferActivityHash;
-    }
-
-    while (query.next()) {
-        bufferActivityHash[query.value(0).toInt()] = Message::Types(query.value(1).toInt());
-    }
-
-    db.commit();
-    return bufferActivityHash;
+    return readBufferValues<Message::Types>(user, "select_buffer_bufferactivities");
 }
 
 Message::Types PostgreSqlStorage::bufferActivity(BufferId bufferId, MsgId lastSeenMsgId)
@@ -1492,16 +1380,10 @@ QHash<QString, QByteArray> PostgreSqlStorage::bufferCiphers(UserId user, const N
     QSqlDatabase db = logDb();
     if (!beginReadOnlyTransaction(db)) {
         qWarning() << "PostgreSqlStorage::persistentChannels(): cannot start read only transaction!";
-        qWarning() << " -" << qPrintable(db.lastError().text());
         return bufferCiphers;
     }
 
-    QSqlQuery query(db);
-    query.prepare(queryString("select_buffer_ciphers"));
-    query.bindValue(":userid", user.toInt());
-    query.bindValue(":networkid", networkId.toInt());
-    safeExec(query);
-    watchQuery(query);
+    QSqlQuery query = readUserQuery(db, "select_buffer_ciphers", user, networkId);
 
     while (query.next()) {
         bufferCiphers[query.value(0).toString()] = QByteArray::fromHex(query.value(1).toString().toUtf8());
@@ -1537,30 +1419,7 @@ void PostgreSqlStorage::setHighlightCount(UserId user, BufferId bufferId, int hi
 
 QHash<BufferId, int> PostgreSqlStorage::highlightCounts(UserId user)
 {
-    QHash<BufferId, int> highlightCountHash;
-
-    QSqlDatabase db = logDb();
-    if (!beginReadOnlyTransaction(db)) {
-        qWarning() << "PostgreSqlStorage::highlightCounts(): cannot start read only transaction!";
-        qWarning() << " -" << qPrintable(db.lastError().text());
-        return highlightCountHash;
-    }
-
-    QSqlQuery query(db);
-    query.prepare(queryString("select_buffer_highlightcounts"));
-    query.bindValue(":userid", user.toInt());
-    safeExec(query);
-    if (!watchQuery(query)) {
-        db.rollback();
-        return highlightCountHash;
-    }
-
-    while (query.next()) {
-        highlightCountHash[query.value(0).toInt()] = query.value(1).toInt();
-    }
-
-    db.commit();
-    return highlightCountHash;
+    return readBufferValues<int>(user, "select_buffer_highlightcounts");
 }
 
 int PostgreSqlStorage::highlightCount(BufferId bufferId, MsgId lastSeenMsgId)
@@ -1582,7 +1441,6 @@ bool PostgreSqlStorage::logMessage(Message& msg)
     QSqlDatabase db = logDb();
     if (!beginTransaction(db)) {
         qWarning() << "PostgreSqlStorage::logMessage(): cannot start transaction!";
-        qWarning() << " -" << qPrintable(db.lastError().text());
         return false;
     }
 
@@ -1642,7 +1500,6 @@ bool PostgreSqlStorage::logMessages(MessageList& msgs)
     QSqlDatabase db = logDb();
     if (!beginTransaction(db)) {
         qWarning() << "PostgreSqlStorage::logMessage(): cannot start transaction!";
-        qWarning() << " -" << qPrintable(db.lastError().text());
         return false;
     }
 
@@ -1721,22 +1578,27 @@ bool PostgreSqlStorage::logMessages(MessageList& msgs)
     return true;
 }
 
+BufferInfo PostgreSqlStorage::beginBufferRead(QSqlDatabase& db, UserId user, BufferId bufferId, const char* operation)
+{
+    if (!beginReadOnlyTransaction(db)) {
+        qWarning() << "PostgreSQL could not start a read transaction for" << operation;
+        return {};
+    }
+
+    const BufferInfo buffer = getBufferInfo(user, bufferId);
+    if (!buffer.isValid())
+        db.rollback();
+    return buffer;
+}
+
 std::vector<Message> PostgreSqlStorage::requestMsgs(UserId user, BufferId bufferId, MsgId first, MsgId last, int limit)
 {
     std::vector<Message> messagelist;
 
     QSqlDatabase db = logDb();
-    if (!beginReadOnlyTransaction(db)) {
-        qWarning() << "PostgreSqlStorage::requestMsgs(): cannot start read only transaction!";
-        qWarning() << " -" << qPrintable(db.lastError().text());
+    const BufferInfo bufferInfo = beginBufferRead(db, user, bufferId, "requestMsgs");
+    if (!bufferInfo.isValid())
         return messagelist;
-    }
-
-    BufferInfo bufferInfo = getBufferInfo(user, bufferId);
-    if (!bufferInfo.isValid()) {
-        db.rollback();
-        return messagelist;
-    }
 
     QString queryName;
     QVariantList params;
@@ -1760,32 +1622,7 @@ std::vector<Message> PostgreSqlStorage::requestMsgs(UserId user, BufferId buffer
 
     QSqlQuery query = executePreparedQuery(queryName, params, db);
 
-    if (!watchQuery(query)) {
-        qDebug() << "select_messages failed";
-        db.rollback();
-        return messagelist;
-    }
-
-    QDateTime timestamp;
-    while (query.next()) {
-        // PostgreSQL returns date/time in ISO 8601 format, no 64-bit handling needed
-        // See https://www.postgresql.org/docs/current/static/datatype-datetime.html#DATATYPE-DATETIME-OUTPUT
-        timestamp = query.value(1).toDateTime().toUTC();
-        Message msg(timestamp,
-                    bufferInfo,
-                    (Message::Type)query.value(2).toInt(),
-                    query.value(8).toString(),
-                    query.value(4).toString(),
-                    query.value(5).toString(),
-                    query.value(6).toString(),
-                    query.value(7).toString(),
-                    (Message::Flags)query.value(3).toInt());
-        msg.setMsgId(query.value(0).toLongLong());
-        messagelist.push_back(std::move(msg));
-    }
-
-    db.commit();
-    return messagelist;
+    return finishBufferRead(db, query, bufferInfo, "requestMsgs");
 }
 
 std::vector<Message> PostgreSqlStorage::requestMsgsFiltered(
@@ -1794,17 +1631,9 @@ std::vector<Message> PostgreSqlStorage::requestMsgsFiltered(
     std::vector<Message> messagelist;
 
     QSqlDatabase db = logDb();
-    if (!beginReadOnlyTransaction(db)) {
-        qWarning() << "PostgreSqlStorage::requestMsgs(): cannot start read only transaction!";
-        qWarning() << " -" << qPrintable(db.lastError().text());
+    const BufferInfo bufferInfo = beginBufferRead(db, user, bufferId, "requestMsgsFiltered");
+    if (!bufferInfo.isValid())
         return messagelist;
-    }
-
-    BufferInfo bufferInfo = getBufferInfo(user, bufferId);
-    if (!bufferInfo.isValid()) {
-        db.rollback();
-        return messagelist;
-    }
 
     QSqlQuery query(db);
     if (last == -1 && first == -1) {
@@ -1827,32 +1656,7 @@ std::vector<Message> PostgreSqlStorage::requestMsgsFiltered(
     query.bindValue(":flags", flagsRaw);
 
     safeExec(query);
-    if (!watchQuery(query)) {
-        qDebug() << "select_messages failed";
-        db.rollback();
-        return messagelist;
-    }
-
-    QDateTime timestamp;
-    while (query.next()) {
-        // PostgreSQL returns date/time in ISO 8601 format, no 64-bit handling needed
-        // See https://www.postgresql.org/docs/current/static/datatype-datetime.html#DATATYPE-DATETIME-OUTPUT
-        timestamp = query.value(1).toDateTime().toUTC();
-        Message msg(timestamp,
-                    bufferInfo,
-                    (Message::Type)query.value(2).toInt(),
-                    query.value(8).toString(),
-                    query.value(4).toString(),
-                    query.value(5).toString(),
-                    query.value(6).toString(),
-                    query.value(7).toString(),
-                    Message::Flags{query.value(3).toInt()});
-        msg.setMsgId(query.value(0).toLongLong());
-        messagelist.push_back(std::move(msg));
-    }
-
-    db.commit();
-    return messagelist;
+    return finishBufferRead(db, query, bufferInfo, "requestMsgsFiltered");
 }
 
 std::vector<Message> PostgreSqlStorage::requestMsgsForward(
@@ -1861,17 +1665,9 @@ std::vector<Message> PostgreSqlStorage::requestMsgsForward(
     std::vector<Message> messagelist;
 
     QSqlDatabase db = logDb();
-    if (!beginReadOnlyTransaction(db)) {
-        qWarning() << "PostgreSqlStorage::requestMsgsForward(): cannot start read only transaction!";
-        qWarning() << " -" << qPrintable(db.lastError().text());
+    const BufferInfo bufferInfo = beginBufferRead(db, user, bufferId, "requestMsgsForward");
+    if (!bufferInfo.isValid())
         return messagelist;
-    }
-
-    BufferInfo bufferInfo = getBufferInfo(user, bufferId);
-    if (!bufferInfo.isValid()) {
-        db.rollback();
-        return messagelist;
-    }
 
     QString queryName;
     QVariantList params;
@@ -1902,150 +1698,77 @@ std::vector<Message> PostgreSqlStorage::requestMsgsForward(
 
     QSqlQuery query = executePreparedQuery("select_messagesForward", params, db);
 
-    if (!watchQuery(query)) {
-        qDebug() << "select_messages failed";
+    return finishBufferRead(db, query, bufferInfo, "requestMsgsForward");
+}
+
+std::vector<Message> PostgreSqlStorage::finishBufferRead(QSqlDatabase& db, QSqlQuery& query, const BufferInfo& buffer, const char* operation)
+{
+    std::vector<Message> messages;
+    if (!watchQuery(query, operation)) {
         db.rollback();
-        return messagelist;
+        return messages;
     }
 
-    QDateTime timestamp;
-    while (query.next()) {
-        // PostgreSQL returns date/time in ISO 8601 format, no 64-bit handling needed
-        // See https://www.postgresql.org/docs/current/static/datatype-datetime.html#DATATYPE-DATETIME-OUTPUT
-        timestamp = query.value(1).toDateTime().toUTC();
-        Message msg(timestamp,
-                    bufferInfo,
-                    (Message::Type)query.value(2).toInt(),
-                    query.value(8).toString(),
-                    query.value(4).toString(),
-                    query.value(5).toString(),
-                    query.value(6).toString(),
-                    query.value(7).toString(),
-                    (Message::Flags)query.value(3).toInt());
-        msg.setMsgId(query.value(0).toLongLong());
-        messagelist.push_back(std::move(msg));
-    }
+    while (query.next())
+        messages.push_back(readMessage(query, buffer, 1));
 
     db.commit();
-    return messagelist;
+    return messages;
 }
 
 std::vector<Message> PostgreSqlStorage::requestAllMsgs(UserId user, MsgId first, MsgId last, int limit)
 {
-    std::vector<Message> messagelist;
-
-    // requestBuffers uses it's own transaction.
-    QHash<BufferId, BufferInfo> bufferInfoHash;
-    for (const BufferInfo& bufferInfo : requestBuffers(user)) {
-        bufferInfoHash[bufferInfo.bufferId()] = bufferInfo;
-    }
-
-    QSqlDatabase db = logDb();
-    if (!beginReadOnlyTransaction(db)) {
-        qWarning() << "PostgreSqlStorage::requestAllMsgs(): cannot start read only transaction!";
-        qWarning() << " -" << qPrintable(db.lastError().text());
-        return messagelist;
-    }
-
-    QSqlQuery query(db);
-    if (last == -1) {
-        query.prepare(queryString("select_messagesAllNew"));
-    }
-    else {
-        query.prepare(queryString("select_messagesAll"));
-        query.bindValue(":lastmsg", last.toQint64());
-    }
-    query.bindValue(":userid", user.toInt());
-    query.bindValue(":firstmsg", first.toQint64());
-    safeExec(query);
-    if (!watchQuery(query)) {
-        db.rollback();
-        return messagelist;
-    }
-
-    QDateTime timestamp;
-    for (int i = 0; i < limit && query.next(); i++) {
-        // PostgreSQL returns date/time in ISO 8601 format, no 64-bit handling needed
-        // See https://www.postgresql.org/docs/current/static/datatype-datetime.html#DATATYPE-DATETIME-OUTPUT
-        timestamp = query.value(2).toDateTime().toUTC();
-        Message msg(timestamp,
-                    bufferInfoHash[query.value(1).toInt()],
-                    (Message::Type)query.value(3).toInt(),
-                    query.value(9).toString(),
-                    query.value(5).toString(),
-                    query.value(6).toString(),
-                    query.value(7).toString(),
-                    query.value(8).toString(),
-                    (Message::Flags)query.value(4).toInt());
-        msg.setMsgId(query.value(0).toLongLong());
-        messagelist.push_back(std::move(msg));
-    }
-
-    db.commit();
-    return messagelist;
+    return readAllMessages(user, first, last, limit, std::nullopt);
 }
 
 std::vector<Message> PostgreSqlStorage::requestAllMsgsFiltered(
     UserId user, MsgId first, MsgId last, int limit, Message::Types type, Message::Flags flags)
 {
-    std::vector<Message> messagelist;
+    return readAllMessages(user, first, last, limit, MessageFilter{type, flags});
+}
 
-    // requestBuffers uses it's own transaction.
-    QHash<BufferId, BufferInfo> bufferInfoHash;
-    for (const BufferInfo& bufferInfo : requestBuffers(user)) {
-        bufferInfoHash[bufferInfo.bufferId()] = bufferInfo;
-    }
+std::vector<Message> PostgreSqlStorage::readAllMessages(UserId user, MsgId first, MsgId last, int limit, std::optional<MessageFilter> filter)
+{
+    std::vector<Message> messages;
+    QHash<BufferId, BufferInfo> buffers;
+    // requestBuffers uses its own transaction.
+    for (const BufferInfo& buffer : requestBuffers(user))
+        buffers.insert(buffer.bufferId(), buffer);
 
     QSqlDatabase db = logDb();
     if (!beginReadOnlyTransaction(db)) {
-        qWarning() << "PostgreSqlStorage::requestAllMsgs(): cannot start read only transaction!";
-        qWarning() << " -" << qPrintable(db.lastError().text());
-        return messagelist;
+        qWarning() << "PostgreSQL could not start a read transaction for requestAllMsgs.";
+        return messages;
     }
+
+    const char* statement;
+    if (last == -1)
+        statement = filter ? "select_messagesAllNew_filtered" : "select_messagesAllNew";
+    else
+        statement = filter ? "select_messagesAll_filtered" : "select_messagesAll";
 
     QSqlQuery query(db);
-    if (last == -1) {
-        query.prepare(queryString("select_messagesAllNew_filtered"));
-    }
-    else {
-        query.prepare(queryString("select_messagesAll_filtered"));
+    query.prepare(queryString(QString::fromLatin1(statement)));
+    if (last != -1)
         query.bindValue(":lastmsg", last.toQint64());
-    }
     query.bindValue(":userid", user.toInt());
     query.bindValue(":firstmsg", first.toQint64());
-
-    int typeRaw = type;
-    query.bindValue(":type", typeRaw);
-
-    int flagsRaw = flags;
-    query.bindValue(":flags", flagsRaw);
+    if (filter) {
+        query.bindValue(":type", int(filter->types));
+        query.bindValue(":flags", int(filter->flags));
+    }
 
     safeExec(query);
-    if (!watchQuery(query)) {
+    if (!watchQuery(query, statement)) {
         db.rollback();
-        return messagelist;
+        return messages;
     }
 
-    QDateTime timestamp;
-    for (int i = 0; i < limit && query.next(); i++) {
-        // PostgreSQL returns date/time in ISO 8601 format, no 64-bit handling needed
-        // See https://www.postgresql.org/docs/current/static/datatype-datetime.html#DATATYPE-DATETIME-OUTPUT
-        timestamp = query.value(2).toDateTime().toUTC();
-        Message msg(timestamp,
-                    bufferInfoHash[query.value(1).toInt()],
-                    (Message::Type)query.value(3).toInt(),
-                    query.value(9).toString(),
-                    query.value(5).toString(),
-                    query.value(6).toString(),
-                    query.value(7).toString(),
-                    query.value(8).toString(),
-                    Message::Flags{query.value(4).toInt()});
-        msg.setMsgId(query.value(0).toLongLong());
-        messagelist.push_back(std::move(msg));
-    }
+    for (int i = 0; i < limit && query.next(); i++)
+        messages.push_back(readMessage(query, buffers[query.value(1).toInt()], 2));
 
     db.commit();
-    return messagelist;
+    return messages;
 }
 
 QMap<UserId, QString> PostgreSqlStorage::getAllAuthUserNames()
@@ -2062,28 +1785,17 @@ QMap<UserId, QString> PostgreSqlStorage::getAllAuthUserNames()
     return authusernames;
 }
 
-// void PostgreSqlStorage::safeExec(QSqlQuery &query) {
-//   qDebug() << "PostgreSqlStorage::safeExec";
-//   qDebug() << "   executing:\n" << query.executedQuery();
-//   qDebug() << "   bound Values:";
-//   QList<QVariant> list = query.boundValues().values();
-//   for (int i = 0; i < list.size(); ++i)
-//     qCritical() << i << ": " << list.at(i).toString().toLatin1().data();
-
-//   query.exec();
-
-//   qDebug() << "Success:" << !query.lastError().isValid();
-//   qDebug();
-
-//   if(!query.lastError().isValid())
-//     return;
-
-//   qDebug() << "==================== ERROR ====================";
-//   watchQuery(query);
-//   qDebug() << "===============================================";
-//   qDebug();
-//   return;
-// }
+QSqlQuery PostgreSqlStorage::readUserQuery(const QSqlDatabase& db, const char* statement, UserId user, std::optional<NetworkId> network)
+{
+    QSqlQuery query(db);
+    query.prepare(queryString(QString::fromLatin1(statement)));
+    query.bindValue(":userid", user.toInt());
+    if (network)
+        query.bindValue(":networkid", network->toInt());
+    safeExec(query);
+    watchQuery(query, statement);
+    return query;
+}
 
 bool PostgreSqlStorage::beginTransaction(QSqlDatabase& db)
 {
@@ -2092,6 +1804,8 @@ bool PostgreSqlStorage::beginTransaction(QSqlDatabase& db)
         db = logDb();
         result = db.transaction();
     }
+    if (!result)
+        qWarning() << "PostgreSQL could not begin transaction. SQL error code:" << detail::sqlErrorCode(db.lastError());
     return result;
 }
 
@@ -2102,7 +1816,19 @@ bool PostgreSqlStorage::beginReadOnlyTransaction(QSqlDatabase& db)
         db = logDb();
         query = execQuery(db, QStringLiteral("BEGIN TRANSACTION READ ONLY"));
     }
-    return !query.lastError().isValid();
+    const QSqlError error = query.lastError();
+    if (!error.isValid())
+        return true;
+    qWarning() << "PostgreSQL could not begin read-only transaction. SQL error code:" << detail::sqlErrorCode(error);
+    return false;
+}
+
+bool PostgreSqlStorage::commitTransaction(QSqlDatabase& db)
+{
+    if (db.commit())
+        return true;
+    qWarning() << "PostgreSQL could not commit transaction. SQL error code:" << detail::sqlErrorCode(db.lastError());
+    return false;
 }
 
 QSqlQuery PostgreSqlStorage::prepareAndExecuteQuery(const QString& queryname, const QString& paramstring, QSqlDatabase& db)
@@ -2124,9 +1850,7 @@ QSqlQuery PostgreSqlStorage::prepareAndExecuteQuery(const QString& queryname, co
         if (!db.isOpen()) {
             db = logDb();
             if (!beginTransaction(db)) {
-                qWarning()
-                    << "PostgreSqlStorage::prepareAndExecuteQuery(): cannot start transaction while recovering from connection loss!";
-                qWarning() << " -" << qPrintable(db.lastError().text());
+                qWarning() << "PostgreSQL prepareAndExecuteQuery could not restart the transaction after reconnecting.";
                 return query;
             }
             execQuery(db, QStringLiteral("SAVEPOINT quassel_prepare_query"));
@@ -2144,8 +1868,7 @@ QSqlQuery PostgreSqlStorage::prepareAndExecuteQuery(const QString& queryname, co
             QSqlQuery prepareQuery = execQuery(db, QString("PREPARE quassel_%1 AS %2").arg(queryname).arg(queryString(queryname)));
             if (prepareQuery.lastError().isValid() || db.lastError().isValid()) {
                 const QSqlError error = prepareQuery.lastError().isValid() ? prepareQuery.lastError() : db.lastError();
-                qWarning() << "PostgreSqlStorage::prepareQuery(): unable to prepare query:" << queryname << "AS" << queryString(queryname);
-                qWarning() << "  Error:" << error.text();
+                qWarning() << "PostgreSQL could not prepare query" << queryname << "SQL error code:" << detail::sqlErrorCode(error);
                 return QSqlQuery(db);
             }
         }

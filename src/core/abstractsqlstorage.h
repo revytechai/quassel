@@ -38,6 +38,12 @@ class AbstractSqlMigrationWriter;
 
 namespace detail {
 
+inline QString sqlErrorCode(const QSqlError& error)
+{
+    const QString code = error.nativeErrorCode();
+    return code.isEmpty() ? QStringLiteral("unavailable") : code;
+}
+
 template<typename Query>
 inline auto sqlBoundValueNamesCompat(const Query& query, int) -> decltype(query.boundValueNames())
 {
@@ -120,9 +126,9 @@ protected:
      * @return List of SQL query strings and filenames
      */
     std::vector<SqlQueryResource> upgradeQueries(int ver);
-    bool upgradeDb(int installedVersion);
+    bool upgradeDb(QSqlDatabase& db, int installedVersion);
 
-    bool watchQuery(QSqlQuery& query);
+    bool watchQuery(const QSqlQuery& query, const char* operation = nullptr);
 
     /**
      * Normalize the default codec to an empty string before binding it to SQL.
@@ -140,17 +146,13 @@ protected:
     };
 
     int schemaVersion();
-    virtual int installedSchemaVersion() { return SchemaMissing; };
+    virtual int installedSchemaVersion(const QSqlDatabase& db) = 0;
 
     virtual bool beginTransaction(QSqlDatabase& db) { return db.transaction(); }
     virtual bool executeSchemaQuery(QSqlQuery& query) { return query.exec(); }
 
-    /**
-     * Gets the last successful schema upgrade step, or an empty string if no upgrade is in progress
-     *
-     * @return Filename of last successful schema upgrade query, or empty string if not upgrading
-     */
-    virtual QString schemaVersionUpgradeStep();
+    virtual bool beginSchemaUpgrade(QSqlDatabase& db) = 0;
+    virtual bool readSchemaUpgradeCheckpoint(const QSqlDatabase& db, int installedVersion, QString& checkpoint);
 
     virtual void setConnectionProperties(const QVariantMap& properties, const QProcessEnvironment& environment, bool loadFromEnvironment) = 0;
     virtual QString driverName() = 0;
@@ -171,8 +173,8 @@ protected:
 
 private:
     bool setupSchemaVersion(const QSqlDatabase& db, int version);
-    bool updateSchemaVersion(int newVersion);
-    bool setSchemaVersionUpgradeStep(const QSqlDatabase& db, const QString& upgradeQuery);
+    bool applySchemaUpgrade(const QSqlDatabase& db, int version);
+    bool updateSchemaVersion(const QSqlDatabase& db, int newVersion);
 
     QSqlDatabase addConnectionToPool(QThread* currentThread);
     void dbConnect(QSqlDatabase& db);
@@ -394,8 +396,6 @@ protected:
 
     inline QSqlError lastError() { return _query ? _query->lastError() : QSqlError(); }
     void dumpStatus();
-    inline QString executedQuery() { return _query ? _query->executedQuery() : QString(); }
-    inline QVariantList boundValues();
 
     virtual bool transaction() = 0;
     virtual void rollback() = 0;

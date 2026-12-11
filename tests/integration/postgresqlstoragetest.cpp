@@ -23,12 +23,17 @@
 #include <QUuid>
 
 #include <QCoreApplication>
+#include <QDeadlineTimer>
+#include <QProcess>
 #include <QProcessEnvironment>
 #include <QRegularExpression>
+#include <QScopeGuard>
 #include <QSettings>
 #include <QSqlDatabase>
 #include <QSqlError>
 #include <QSqlQuery>
+#include <QThread>
+#include <QTemporaryDir>
 
 #include "core.h"
 #include "integrationtestsupport.h"
@@ -131,6 +136,13 @@ public:
         }
 
         return true;
+    }
+
+    QSqlDatabase fixtureConnection(const QString& name) const
+    {
+        auto db = QSqlDatabase::cloneDatabase(_adminDb, name);
+        db.setDatabaseName(_databaseName);
+        return db;
     }
 
     QString databaseName() const
@@ -238,4 +250,135 @@ TEST_F(PostgreSqlStorageTest, setupInitAndValidateUser)
     }
 
     QCoreApplication::processEvents();
+}
+
+TEST(PostgreSqlMigrationProcess, openDatabase)
+{
+    if (!qEnvironmentVariableIsSet("QUASSEL_PG_MIGRATION_WORKER"))
+        GTEST_SKIP();
+
+    test::QuasselTestSupport::ensureInitialized(Quassel::Monolithic);
+    Core core;
+    ASSERT_NO_THROW(core.init());
+    EXPECT_TRUE(Core::isConfigured());
+}
+
+namespace {
+
+void configureMigrationWorker(QProcess& worker, const PostgreSqlTestConfig& config, const QString& databaseName, const QString& configDir)
+{
+    auto env = QProcessEnvironment::systemEnvironment();
+    for (const char* key : {"GTEST_REPEAT", "GTEST_TOTAL_SHARDS", "GTEST_SHARD_INDEX", "GTEST_SHARD_STATUS_FILE"})
+        env.remove(QString::fromLatin1(key));
+    env.insert("QUASSEL_PG_MIGRATION_WORKER", "1");
+    env.insert("DB_BACKEND", "PostgreSQL");
+    env.insert("DB_PGSQL_USERNAME", config.userName);
+    env.insert("DB_PGSQL_PASSWORD", config.password);
+    env.insert("DB_PGSQL_HOSTNAME", config.hostName);
+    env.insert("DB_PGSQL_PORT", QString::number(config.port));
+    env.insert("DB_PGSQL_DATABASE", databaseName);
+    env.insert("AUTH_AUTHENTICATOR", "Database");
+
+    worker.setProcessEnvironment(env);
+    worker.setProcessChannelMode(QProcess::MergedChannels);
+    worker.setProgram(QCoreApplication::applicationFilePath());
+    worker.setArguments({"--gtest_filter=PostgreSqlMigrationProcess.openDatabase", "--gtest_color=no",
+                         "--configdir", configDir, "--config-from-environment", "--norestore"});
+}
+
+void stopMigrationWorker(QProcess& worker)
+{
+    if (worker.state() != QProcess::NotRunning) {
+        worker.kill();
+        worker.waitForFinished(5000);
+    }
+}
+
+::testing::AssertionResult runMigrationWorker(QProcess& worker)
+{
+    worker.start();
+    if (!worker.waitForFinished(30000))
+        return ::testing::AssertionFailure() << worker.errorString().toStdString();
+    const auto output = worker.readAll();
+    if (worker.exitStatus() != QProcess::NormalExit || worker.exitCode() != 0
+        || !output.contains("[       OK ] PostgreSqlMigrationProcess.openDatabase"))
+        return ::testing::AssertionFailure() << output.constData();
+    return ::testing::AssertionSuccess();
+}
+
+void interruptBackendAtVersionWrite(QSqlQuery& query, QProcess& worker)
+{
+    int backendPid = 0;
+    QDeadlineTimer deadline(15000);
+    while (!deadline.hasExpired() && !backendPid) {
+        ASSERT_TRUE(query.exec("SELECT waiting.pid FROM pg_locks waiting JOIN pg_locks held "
+                               "USING (locktype, database, classid, objid, objsubid) "
+                               "WHERE held.pid=pg_backend_pid() AND held.locktype='advisory' AND held.granted "
+                               "AND NOT waiting.granted AND held.classid=31 AND held.objid=1"));
+        if (query.next())
+            backendPid = query.value(0).toInt();
+        else
+            QThread::msleep(25);
+    }
+    ASSERT_GT(backendPid, 0) << "Core never reached the version-write trigger. " << worker.readAll().constData();
+    ASSERT_TRUE(query.prepare("SELECT pg_terminate_backend(:pid)"));
+    query.bindValue(":pid", backendPid);
+    ASSERT_TRUE(query.exec() && query.next() && query.value(0).toBool());
+}
+
+}  // namespace
+
+TEST_F(PostgreSqlStorageTest, interruptedMigrationRollsBackBeforeRestart)
+{
+    PostgreSqlTestConfig config;
+    QString reason;
+    if (!QSqlDatabase::isDriverAvailable(QStringLiteral("QPSQL")) || !loadConfig(config, reason))
+        GTEST_SKIP() << "PostgreSQL integration fixture unavailable. " << reason.toStdString();
+
+    TemporaryPostgreSqlDatabase database(config);
+    QString error;
+    ASSERT_TRUE(database.create(error)) << error.toStdString();
+    QTemporaryDir configDir;
+    ASSERT_TRUE(configDir.isValid());
+
+    QProcess worker;
+    configureMigrationWorker(worker, config, database.databaseName(), configDir.path());
+    const auto cleanupWorker = qScopeGuard([&] { stopMigrationWorker(worker); });
+    ASSERT_TRUE(runMigrationWorker(worker));  // Create a complete, configured database.
+
+    const auto connection = QStringLiteral("postgres-migration-fixture");
+    const auto removeConnection = qScopeGuard([&] { QSqlDatabase::removeDatabase(connection); });
+    auto db = database.fixtureConnection(connection);
+    ASSERT_TRUE(db.open()) << db.lastError().text().toStdString();
+    QSqlQuery query(db);
+    ASSERT_TRUE(query.exec("SELECT value FROM coreinfo WHERE key='schemaversion'") && query.next());
+    const int currentVersion = query.value(0).toInt();
+    ASSERT_GE(currentVersion, 31);
+    ASSERT_TRUE(query.exec("ALTER TABLE network DROP COLUMN skipcaps")) << query.lastError().text().toStdString();
+    ASSERT_TRUE(query.exec("UPDATE coreinfo SET value='30' WHERE key='schemaversion'"));
+    // Pause precisely after the ALTER and before recording version 31. Advisory locks are per database.
+    ASSERT_TRUE(query.exec("SELECT pg_advisory_lock(31, 1)"));
+    ASSERT_TRUE(query.exec("CREATE FUNCTION pause_version_write() RETURNS trigger LANGUAGE plpgsql AS $$ "
+                           "BEGIN PERFORM pg_advisory_xact_lock(31, 1); RETURN NEW; END $$"));
+    ASSERT_TRUE(query.exec("CREATE TRIGGER pause_version BEFORE UPDATE ON coreinfo FOR EACH ROW "
+                           "WHEN (NEW.key='schemaversion' AND NEW.value='31') EXECUTE PROCEDURE pause_version_write()"));
+
+    worker.start();
+    ASSERT_TRUE(worker.waitForStarted());
+    ASSERT_NO_FATAL_FAILURE(interruptBackendAtVersionWrite(query, worker));
+    // Core may retry initialization. Keep the gate closed until that process has exited.
+    stopMigrationWorker(worker);
+    ASSERT_TRUE(query.exec("SELECT value FROM coreinfo WHERE key='schemaversion'") && query.next());
+    EXPECT_EQ(query.value(0).toInt(), 30);
+    const QString columnCount = QStringLiteral("SELECT count(*) FROM information_schema.columns WHERE table_schema=current_schema() "
+                                               "AND table_name='network' AND column_name='skipcaps'");
+    ASSERT_TRUE(query.exec(columnCount) && query.next());
+    EXPECT_EQ(query.value(0).toInt(), 0);
+
+    ASSERT_TRUE(query.exec("SELECT pg_advisory_unlock(31, 1)") && query.next() && query.value(0).toBool());
+    ASSERT_TRUE(runMigrationWorker(worker));
+    ASSERT_TRUE(query.exec("SELECT value FROM coreinfo WHERE key='schemaversion'") && query.next());
+    EXPECT_EQ(query.value(0).toInt(), currentVersion);
+    ASSERT_TRUE(query.exec(columnCount) && query.next());
+    EXPECT_EQ(query.value(0).toInt(), 1);
 }

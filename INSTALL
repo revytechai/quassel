@@ -38,6 +38,24 @@ are building. Furthermore, the Boost header-only libraries (at least version
 1.70) and CMake 3.20 or later are required. CMake will tell you about any
 missing dependencies when configuring the project.
 
+Creating a source release
+-------------------------
+
+From a checkout of the release revision with its submodules initialized, use
+Git and Python 3 with LZMA support to create the source archive. For example:
+
+    git submodule update --init --recursive
+    python3 scripts/make-source-archive.py HEAD assets/quassel-release.tar.xz
+    tar -tf assets/quassel-release.tar.xz
+
+The archive uses the selected revision and the submodule commits it records,
+regardless of the files or submodule checkouts currently in your working tree.
+Local Git attribute overrides are rejected. Commit release exclusions in
+`.gitattributes`.
+The output basename sets the top-level directory inside the archive.
+The local packaging regression test is
+`python3 tests/integration/source-archive-test.py`.
+
 Compiling Quassel - short version
 ---------------------------------
 

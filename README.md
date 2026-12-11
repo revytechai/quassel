@@ -43,6 +43,17 @@ On some systems, you may need to specify `--configdir`, e.g.
 To learn more, see [the Quassel project wiki](https://bugs.quassel-irc.org/projects/quassel-irc/wiki) for in-depth
 documentation.
 
+## Core database upgrades
+
+SQLite and PostgreSQL upgrades commit each schema version together with
+its migration statements. If an upgrade is interrupted, restart the Core
+to retry from the last committed version. Recognized checkpoints written
+by earlier releases resume at the next pending statement. An unrecognized
+checkpoint stops the upgrade so that the existing database can be inspected.
+
+SQL diagnostics include operation names and database error codes. The
+Core omits SQL statements, bound values, and free-form database error text.
+
 ## Model Context Protocol
 
 Start a configured core with `quasselcore --mcp` to enable HTTP MCP.

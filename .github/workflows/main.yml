@@ -411,16 +411,20 @@ jobs:
 
     steps:
     - name: Check out source code
-      uses: actions/checkout@v4
+      uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       with:
         submodules: recursive
 
     - name: Fetch tag information
       if: startsWith(github.ref, 'refs/tags/')
-      run: git fetch -f origin $GITHUB_REF:$GITHUB_REF
+      run: |
+        git fetch -f origin "$GITHUB_REF:$GITHUB_REF"
+        event_commit=$(git rev-parse --verify "${GITHUB_SHA}^{commit}")
+        tag_commit=$(git rev-parse --verify "${GITHUB_REF}^{commit}")
+        [[ "$tag_commit" == "$event_commit" && "$(git rev-parse HEAD)" == "$event_commit" ]]
 
     - name: Download artifacts
-      uses: actions/download-artifact@v4
+      uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
       with:
         path: artifacts
 
@@ -445,16 +449,9 @@ jobs:
     - name: Prepare source archive
       if: startsWith(github.ref, 'refs/tags/')
       run: |
-        mkdir assets
-        TAGNAME=$(git rev-parse --abbrev-ref $GITHUB_REF)
-        PREFIX=quassel-$TAGNAME/
-        TAR_BASE=assets/quassel-$TAGNAME
-        git archive --format=tar --prefix=$PREFIX -o $TAR_BASE.tar $TAGNAME
-        git submodule foreach --recursive "git archive --prefix=$PREFIX -o $TAR_BASE-\$sha1.tar HEAD"
-        # Workaround for https://lists.gnu.org/archive/html/bug-tar/2008-08/msg00002.html
-        for t in $TAR_BASE-*.tar; do tar --concatenate --file=$TAR_BASE.tar.xz "$t"; done
-        xz $TAR_BASE.tar
-        rm $TAR_BASE-*.tar
+        TAGNAME=${GITHUB_REF#refs/tags/}
+        ARCHIVE_NAME=${TAGNAME//\//-}
+        python3 scripts/make-source-archive.py "$GITHUB_SHA" "assets/quassel-${ARCHIVE_NAME}.tar.xz"
 
     - name: Prepare packages for release
       if: startsWith(github.ref, 'refs/tags/')

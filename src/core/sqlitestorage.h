@@ -148,14 +148,10 @@ protected:
     // SQLite does not have any connection properties to set
     QString driverName() override { return "QSQLITE"; }
     QString databaseName() override { return backlogFile(); }
-    int installedSchemaVersion() override;
+    int installedSchemaVersion(const QSqlDatabase& db) override;
 
-    /**
-     * Gets the last successful schema upgrade step, or an empty string if no upgrade is in progress
-     *
-     * @return Filename of last successful schema upgrade query, or empty string if not upgrading
-     */
-    QString schemaVersionUpgradeStep() override;
+    bool beginSchemaUpgrade(QSqlDatabase& db) override;
+    bool readSchemaUpgradeCheckpoint(const QSqlDatabase& db, int installedVersion, QString& checkpoint) override;
 
     bool executeSchemaQuery(QSqlQuery& query) override { return safeExec(query) && query.isActive(); }
     bool safeExec(QSqlQuery& query, int retryCount = 0);

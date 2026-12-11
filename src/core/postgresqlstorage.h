@@ -20,6 +20,8 @@
 
 #pragma once
 
+#include <optional>
+
 #include <QSqlDatabase>
 #include <QSqlQuery>
 
@@ -143,19 +145,28 @@ protected:
     QString databaseName() override { return _databaseName; }
     QString userName() override { return _userName; }
     QString password() override { return _password; }
-    int installedSchemaVersion() override;
+    int installedSchemaVersion(const QSqlDatabase& db) override;
 
-    /**
-     * Gets the last successful schema upgrade step, or an empty string if no upgrade is in progress
-     *
-     * @return Filename of last successful schema upgrade query, or empty string if not upgrading
-     */
-    QString schemaVersionUpgradeStep() override;
+    bool beginSchemaUpgrade(QSqlDatabase& db) override;
 
     void safeExec(QSqlQuery& query);
 
     bool beginTransaction(QSqlDatabase& db) override;
     bool beginReadOnlyTransaction(QSqlDatabase& db);
+    bool commitTransaction(QSqlDatabase& db);
+    BufferInfo beginBufferRead(QSqlDatabase& db, UserId user, BufferId bufferId, const char* operation);
+    std::vector<Message> finishBufferRead(QSqlDatabase& db, QSqlQuery& query, const BufferInfo& buffer, const char* operation);
+
+    struct MessageFilter {
+        Message::Types types;
+        Message::Flags flags;
+    };
+    std::vector<Message> readAllMessages(UserId user, MsgId first, MsgId last, int limit, std::optional<MessageFilter> filter);
+    bool finishSingleBufferChange(QSqlDatabase& db, QSqlQuery& query, const char* operation);
+    QSqlQuery readUserQuery(const QSqlDatabase& db, const char* statement, UserId user, std::optional<NetworkId> network = std::nullopt);
+
+    template<typename Value>
+    QHash<BufferId, Value> readBufferValues(UserId user, const char* statement);
 
     QSqlQuery executePreparedQuery(const QString& queryname, const QVariantList& params, QSqlDatabase& db);
     QSqlQuery executePreparedQuery(const QString& queryname, const QVariant& param, QSqlDatabase& db);

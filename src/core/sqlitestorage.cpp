@@ -20,6 +20,8 @@
 
 #include "sqlitestorage.h"
 
+#include <QSqlRecord>
+
 #include <QByteArray>
 #include <QDataStream>
 #include <QLatin1String>
@@ -62,11 +64,11 @@ QString SqliteStorage::description() const
               "it is running on, and if you only expect a few users to use your core.");
 }
 
-int SqliteStorage::installedSchemaVersion()
+int SqliteStorage::installedSchemaVersion(const QSqlDatabase& db)
 {
-    QSqlQuery query(logDb());
+    QSqlQuery query(db);
     if (!query.exec("SELECT type FROM main.sqlite_master WHERE name = 'coreinfo' COLLATE NOCASE AND type IN ('table', 'view')")) {
-        qCritical() << "Unable to inspect SQLite schema:" << query.lastError().text();
+        qCritical() << "Unable to inspect SQLite schema (SQL error code):" << detail::sqlErrorCode(query.lastError());
         return SchemaInvalid;
     }
     if (!query.next())
@@ -77,7 +79,7 @@ int SqliteStorage::installedSchemaVersion()
     }
 
     if (!query.exec("PRAGMA main.table_info('coreinfo')")) {
-        qCritical() << "Unable to inspect SQLite coreinfo columns:" << query.lastError().text();
+        qCritical() << "Unable to inspect SQLite coreinfo columns (SQL error code):" << detail::sqlErrorCode(query.lastError());
         return SchemaInvalid;
     }
 
@@ -85,7 +87,7 @@ int SqliteStorage::installedSchemaVersion()
     while (query.next())
         columns.append(query.value(1).toString().toLower());
     if (query.lastError().isValid()) {
-        qCritical() << "Unable to read SQLite coreinfo columns:" << query.lastError().text();
+        qCritical() << "Unable to read SQLite coreinfo columns (SQL error code):" << detail::sqlErrorCode(query.lastError());
         return SchemaInvalid;
     }
 
@@ -105,7 +107,7 @@ int SqliteStorage::legacySchemaVersion(QSqlQuery& query)
 {
     // Version 1 replaces the old table with the key/value layout. Only the old layout may report version 0.
     if (!query.exec("SELECT CAST(version AS TEXT), typeof(version) FROM main.coreinfo") || !query.next()) {
-        qCritical() << "Unable to read SQLite legacy schema version:" << query.lastError().text();
+        qCritical() << "Unable to read SQLite legacy schema version (SQL error code):" << detail::sqlErrorCode(query.lastError());
         return SchemaInvalid;
     }
     do {
@@ -121,7 +123,7 @@ int SqliteStorage::legacySchemaVersion(QSqlQuery& query)
 int SqliteStorage::currentSchemaVersion(QSqlQuery& query)
 {
     if (!query.exec("SELECT CAST(value AS TEXT), typeof(value) FROM main.coreinfo WHERE key = 'schemaversion'")) {
-        qCritical() << "Unable to read SQLite schema version:" << query.lastError().text();
+        qCritical() << "Unable to read SQLite schema version (SQL error code):" << detail::sqlErrorCode(query.lastError());
         return SchemaInvalid;
     }
     if (query.next()) {
@@ -133,23 +135,56 @@ int SqliteStorage::currentSchemaVersion(QSqlQuery& query)
             && !query.next() && !query.lastError().isValid())
             return version;
     }
+    else if (!query.lastError().isValid() && query.exec("SELECT 1 FROM main.coreinfo WHERE key = 'schemaupgradestep' "
+                                                       "AND value = 'upgrade_010_create_coreinfo' "
+                                                       "AND (SELECT count(*) FROM main.coreinfo) = 1")
+             && query.next()) {
+        // An older Core could stop after creating the v1 table but before inserting its version.
+        return 0;
+    }
 
     qCritical() << "SQLite coreinfo must contain exactly one valid schema version.";
     return SchemaInvalid;
 }
 
-QString SqliteStorage::schemaVersionUpgradeStep()
+bool SqliteStorage::beginSchemaUpgrade(QSqlDatabase& db)
 {
-    // Only used when there is a singlethread (during startup), so we don't need locking here
-    QSqlQuery query(logDb());
-    query.prepare("SELECT value FROM coreinfo WHERE key = 'schemaupgradestep'");
-    safeExec(query);
-    watchQuery(query);
-    if (query.first())
-        return query.value(0).toString();
+    QSqlQuery query(db);
+    const bool started = query.exec("BEGIN IMMEDIATE");
+    return watchQuery(query) && started;
+}
 
-    // Fall back to the default value
-    return AbstractSqlStorage::schemaVersionUpgradeStep();
+bool SqliteStorage::readSchemaUpgradeCheckpoint(const QSqlDatabase& db, int installedVersion, QString& checkpoint)
+{
+    if (installedVersion == 0) {
+        const auto metadata = db.record(QStringLiteral("coreinfo"));
+        if (metadata.isEmpty())
+            return false;
+        if (metadata.indexOf(QStringLiteral("key")) < 0)
+            return true; // The original v0 table cannot store a checkpoint.
+    }
+    if (!AbstractSqlStorage::readSchemaUpgradeCheckpoint(db, installedVersion, checkpoint))
+        return false;
+
+    // Versions 1–3 advanced the version in their own SQL. A marker for that
+    // completed version can remain after an older Core stops before clearing it.
+    switch (installedVersion) {
+    case 1:
+        if (checkpoint == QLatin1String{"upgrade_010_create_coreinfo"}
+            || checkpoint == QLatin1String{"upgrade_020_update_schemaversion"})
+            checkpoint.clear();
+        break;
+    case 2:
+    case 3:
+        if (checkpoint == QLatin1String{"upgrade_010_update_schemaversion"}
+            || (installedVersion == 2 && checkpoint == QLatin1String{"upgrade_000_drop_buffergroup"})
+            || (installedVersion == 3 && checkpoint == QLatin1String{"upgrade_000_update_backlog_flags"}))
+            checkpoint.clear();
+        break;
+    default:
+        break;
+    }
+    return true;
 }
 
 UserId SqliteStorage::addUser(const QString& user, const QString& password, const QString& authenticator)
@@ -687,7 +722,7 @@ NetworkId SqliteStorage::createNetwork(UserId user, const NetworkInfo& info)
         bindNetworkInfo(query, info);
         lockForWrite();
         safeExec(query);
-        if (!watchQuery(query)) {
+        if (!watchQuery(query, "insert_network")) {
             db.rollback();
             error = true;
         }
@@ -1213,12 +1248,7 @@ BufferInfo SqliteStorage::bufferInfo(UserId user, const NetworkId& networkId, Bu
         if (query.first()) {
             bufferInfo = BufferInfo(query.value(0).toInt(), networkId, (BufferInfo::Type)query.value(1).toInt(), 0, buffer);
             if (query.next()) {
-                qCritical() << "SqliteStorage::getBufferInfo(): received more then one Buffer!";
-                qCritical() << "         Query:" << query.lastQuery();
-                qCritical() << "  bound Values:";
-                const QVariantList list = query.boundValues();
-                for (int i = 0; i < list.size(); ++i)
-                    qCritical() << i << ":" << list.at(i).toString().toLatin1().data();
+                qCritical() << "SQLite select_bufferByName returned more than one buffer.";
                 Q_ASSERT(false);
             }
         }
