@@ -272,13 +272,6 @@ void Core::init()
 
         _mcpTokenIndex = new McpTokenIndex(this);
         _mcpTokenIndex->reloadFromStorage();
-
-        if (Quassel::isOptionSet("mcp") || Quassel::isOptionSet("mcp-stdio")) {
-            _mcpServer = new McpServer(this);
-            if (Quassel::isOptionSet("mcp-stdio")) {
-                _mcpServer->startStdio();
-            }
-        }
     }
 
     connect(&_server, &QTcpServer::newConnection, this, &Core::incomingConnection);
@@ -667,20 +660,22 @@ QString Core::strictSysIdent(UserId user) const
     return "unknown";  // Should we just terminate the program instead?
 }
 
-QString Core::mcpEndpointUrl()
+QStringList Core::mcpEndpointUrls()
 {
-    QString port = Quassel::optionValue("mcp-port");
-    if (port.isEmpty()) {
-        port = QStringLiteral("4243");
-    }
-    return QStringLiteral("http://127.0.0.1:%1/mcp").arg(port);
+    auto* core = instanceOrNull();
+    if (!core)
+        return {};
+    QMutexLocker lock(&core->_mcpEndpointMutex);
+    return core->_mcpEndpoints;
 }
 
 bool Core::startListening()
 {
     // in mono mode we only start a local port if a port is specified in the cli call
-    if (Quassel::runMode() == Quassel::Monolithic && !Quassel::isOptionSet("port"))
+    if (Quassel::runMode() == Quassel::Monolithic && !Quassel::isOptionSet("port")) {
+        startMcpTransports();
         return true;
+    }
 
     bool success = false;
     uint port = Quassel::optionValue("port").toUInt();
@@ -738,14 +733,26 @@ bool Core::startListening()
         _metricsServer->startListening();
     }
 
-    if (_configured && !_mcpServer && Quassel::isOptionSet("mcp-client-passthrough")) {
-        _mcpServer = new McpServer(this);
-    }
-    if (_mcpServer && Quassel::isOptionSet("mcp")) {
-        _mcpServer->startListening();
-    }
-
+    startMcpTransports();
     return success;
+}
+
+void Core::startMcpTransports()
+{
+    if (!_configured)
+        return;
+    const bool httpEnabled = Quassel::isOptionSet("mcp");
+    const bool stdioEnabled = Quassel::isOptionSet("mcp-stdio");
+    if (!_mcpServer && (httpEnabled || stdioEnabled || Quassel::isOptionSet("mcp-client-passthrough"))) {
+        _mcpServer = new McpServer(this);
+        if (stdioEnabled)
+            _mcpServer->startStdio();
+    }
+    if (httpEnabled && !_mcpServer->isListening()) {
+        _mcpServer->startListening();
+        QMutexLocker lock(&_mcpEndpointMutex);
+        _mcpEndpoints = _mcpServer->endpointUrls();
+    }
 }
 
 void Core::stopListening(const QString& reason)
@@ -760,6 +767,8 @@ void Core::stopListening(const QString& reason)
 
     if (_mcpServer) {
         _mcpServer->stopListening(reason);
+        QMutexLocker lock(&_mcpEndpointMutex);
+        _mcpEndpoints.clear();
     }
 
     bool wasListening = false;

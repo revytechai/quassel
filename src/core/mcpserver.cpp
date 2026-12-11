@@ -43,6 +43,7 @@
 #include <QRandomGenerator>
 #include <QSocketNotifier>
 #include <QSslServer>
+#include <QUrl>
 #include <QWaitCondition>
 
 #include "core.h"
@@ -367,6 +368,30 @@ bool McpServer::isListening() const
         }
     }
     return false;
+}
+
+QStringList McpServer::endpointUrls() const
+{
+    QStringList urls;
+    for (const auto& server : _servers) {
+        if (!server->isListening())
+            continue;
+        const auto address = server->serverAddress();
+        QUrl url;
+        url.setScheme(_useTls ? QStringLiteral("https") : QStringLiteral("http"));
+        url.setPort(server->serverPort());
+        url.setPath(QStringLiteral("/mcp"));
+        if (address == QHostAddress::Any) {
+            url.setHost(QHostAddress(QHostAddress::AnyIPv6).toString());
+            urls.append(url.toString());
+            url.setHost(QHostAddress(QHostAddress::AnyIPv4).toString());
+        }
+        else {
+            url.setHost(address.toString());
+        }
+        urls.append(url.toString());
+    }
+    return urls;
 }
 
 bool McpServer::loadTlsConfiguration(const QString& certPath, const QString& keyPath)

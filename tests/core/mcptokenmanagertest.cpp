@@ -36,7 +36,64 @@ private slots:
     void testMcpTokenInfoSerialization();
     void testAdminUserInfoSerialization();
     void testTokenHashingAndAuth();
+    void testEndpointForClient_data();
+    void testEndpointForClient();
 };
+
+void McpTokenManagerTest::testEndpointForClient_data()
+{
+    QTest::addColumn<bool>("enabled");
+    QTest::addColumn<QStringList>("listeners");
+    QTest::addColumn<QString>("relay");
+    QTest::addColumn<QString>("coreHost");
+    QTest::addColumn<bool>("internalCore");
+    QTest::addColumn<QString>("expected");
+
+    const QString relay = QStringLiteral("http://127.0.0.1:52631/mcp/account");
+    const QString loopback = QStringLiteral("http://127.0.0.1:46551/mcp");
+    const QString ipv6Wildcard = QStringLiteral("https://[::]:46552/mcp");
+    const QString ipv4Wildcard = QStringLiteral("https://0.0.0.0:46553/mcp");
+    const QString boundAddress = QStringLiteral("https://192.0.2.4:46554/mcp");
+    const QString remoteCore = QStringLiteral("irc.example.test");
+    QTest::newRow("relay takes precedence")
+        << true << QStringList{boundAddress} << relay << remoteCore << false << relay;
+    QTest::newRow("relay without direct HTTP")
+        << false << QStringList{} << relay << remoteCore << false << relay;
+    QTest::newRow("disabled server")
+        << false << QStringList{boundAddress} << QString{} << remoteCore << false << QString{};
+    QTest::newRow("no listener")
+        << true << QStringList{} << QString{} << remoteCore << false << QString{};
+    QTest::newRow("remote loopback unreachable")
+        << true << QStringList{loopback} << QString{} << remoteCore << false << QString{};
+    QTest::newRow("local loopback")
+        << true << QStringList{loopback} << QString{} << QStringLiteral("localhost") << false << loopback;
+    QTest::newRow("later reachable listener")
+        << true << QStringList{loopback, boundAddress} << QString{} << remoteCore << false << boundAddress;
+    QTest::newRow("wildcard uses configured Core name")
+        << true << QStringList{loopback, ipv6Wildcard} << QString{} << remoteCore << false
+        << QStringLiteral("https://irc.example.test:46552/mcp");
+    QTest::newRow("wildcard matches address family")
+        << true << QStringList{ipv6Wildcard, ipv4Wildcard} << QString{} << QStringLiteral("192.0.2.5") << false
+        << QStringLiteral("https://192.0.2.5:46553/mcp");
+    QTest::newRow("internal wildcard")
+        << true << QStringList{ipv6Wildcard} << QString{} << QString{} << true
+        << QStringLiteral("https://[::1]:46552/mcp");
+}
+
+void McpTokenManagerTest::testEndpointForClient()
+{
+    QFETCH(bool, enabled);
+    QFETCH(QStringList, listeners);
+    QFETCH(QString, relay);
+    QFETCH(QString, coreHost);
+    QFETCH(bool, internalCore);
+    QFETCH(QString, expected);
+
+    McpTokenManager manager;
+    manager.setMcpEnabled(enabled);
+    manager.setMcpEndpointUrls(listeners);
+    QCOMPARE(manager.endpointForClient(relay, coreHost, internalCore), expected);
+}
 
 void McpTokenManagerTest::testTokenGeneration()
 {

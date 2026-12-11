@@ -26,6 +26,7 @@
 #include <vector>
 
 #include <QDateTime>
+#include <QMutex>
 #include <QPointer>
 #include <QSslSocket>
 #include <QString>
@@ -719,7 +720,7 @@ public:
     static inline bool hasInstance() { return Singleton<Core>::hasInstance(); }
     static inline Core* instanceOrNull() { return Singleton<Core>::instanceOrNull(); }
     static inline bool mcpEnabled() { return hasInstance() && instance()->_mcpServer != nullptr; }
-    static QString mcpEndpointUrl();
+    static QStringList mcpEndpointUrls();
 
     static const int AddClientEventId;
 
@@ -800,6 +801,7 @@ private slots:
     void onSessionShutdown(SessionThread* session);
 
 private:
+    void startMcpTransports();
     SessionThread* sessionForUser(UserId userId, bool restoreState = false);
     void addClientHelper(RemotePeer* peer, UserId uid);
     // void processCoreSetup(QTcpSocket *socket, QVariantMap &msg);
@@ -855,6 +857,8 @@ private:
     MetricsServer* _metricsServer{nullptr};
     McpTokenIndex* _mcpTokenIndex{nullptr};
     McpServer* _mcpServer{nullptr};
+    QMutex _mcpEndpointMutex;
+    QStringList _mcpEndpoints;
 
     bool _initialized{false};
     bool _configured{false};

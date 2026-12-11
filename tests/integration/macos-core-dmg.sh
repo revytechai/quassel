@@ -41,14 +41,22 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 mkdir "$mount_dir" "$config_dir"
+hdiutil verify "$1"
 hdiutil attach "$1" -readonly -nobrowse -mountpoint "$mount_dir" -quiet
 mounted=true
 
 app="$mount_dir/Quassel Core.app"
 codesign --verify --deep --strict --verbose=2 "$app"
+bundle_id=$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$app/Contents/Info.plist")
+if [[ $bundle_id != org.quassel-irc.core ]]; then
+    echo "Unexpected Quassel Core bundle identifier: $bundle_id" >&2
+    exit 1
+fi
 core="$app/Contents/MacOS/Quassel Core"
 env -i PATH=/usr/bin:/bin HOME="$scratch" CFFIXED_USER_HOME="$scratch" LC_ALL=en_US.UTF-8 \
-    "$core" --configdir "$config_dir" --listen 127.0.0.1 --port 0 >"$log_file" 2>&1 &
+    DB_BACKEND=SQLite AUTH_AUTHENTICATOR=Database \
+    "$core" --configdir "$config_dir" --config-from-environment --norestore \
+        --listen 127.0.0.1 --port 0 >"$log_file" 2>&1 &
 core_pid=$!
 
 for ((attempt = 0; attempt < 30; ++attempt)); do

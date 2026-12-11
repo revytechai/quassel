@@ -23,6 +23,8 @@
 #include <QApplication>
 #include <QClipboard>
 #include <QHeaderView>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QMessageBox>
 #include <QPushButton>
 #include <QTableWidgetItem>
@@ -30,6 +32,19 @@
 
 #include "client.h"
 #include "quassel.h"
+
+namespace {
+QString clientMcpEndpoint()
+{
+    const auto relayEndpoint = Client::mcpPassthroughEndpoint();
+    if (!relayEndpoint.isEmpty())
+        return relayEndpoint;
+
+    auto* manager = Client::mcpTokenManager();
+    return manager ? manager->endpointForClient(relayEndpoint, Client::currentCoreAccount().hostName(), Client::internalCore())
+                   : QString{};
+}
+}
 
 // -----------------------------------------------------------------------------
 // McpTokenCreateDlg
@@ -74,6 +89,9 @@ McpTokenCreateDlg::McpTokenCreateDlg(QWidget* parent)
     }
     /* CPD-ON */
 
+    if (auto* client = Client::instanceOrNull())
+        connect(client, &Client::disconnected, this, &QDialog::reject);
+
     updateFormValidation();
 }
 
@@ -82,17 +100,20 @@ void McpTokenCreateDlg::updateFormValidation()
     bool hasName = !ui.nameEdit->text().trimmed().isEmpty();
     bool hasScope = ui.readCheckBox->isChecked() || ui.writeCheckBox->isChecked()
                     || (ui.adminCheckBox->isVisible() && ui.adminCheckBox->isChecked());
-    ui.createButton->setEnabled(hasName && hasScope);
+    ui.createButton->setEnabled(hasName && hasScope && !_createPending);
 }
 
 void McpTokenCreateDlg::onCreateClicked()
 {
+    if (_createPending)
+        return;
     if (!Client::mcpTokenManager()) {
         QMessageBox::warning(this, tr("Error"), tr("Client is not connected to an MCP-capable core."));
         return;
     }
 
-    ui.createButton->setEnabled(false);
+    _createPending = true;
+    updateFormValidation();
 
     uint32_t scopes = 0;
     if (ui.readCheckBox->isChecked())
@@ -105,41 +126,36 @@ void McpTokenCreateDlg::onCreateClicked()
     int expiryDays = ui.expiryCombo->currentData().toInt();
     QString name = ui.nameEdit->text().trimmed();
 
-    Client::mcpTokenManager()->requestCreateToken(name, scopes, expiryDays);
+    Client::mcpTokenManager()->requestCreateTokenWithReply(name, scopes, expiryDays);
 }
 
 void McpTokenCreateDlg::onTokenCreated(const QString& /*id*/, const QString& /*name*/, const QString& rawToken, const QString& /*prefix*/, uint32_t /*scopes*/, const QDateTime& /*expiresAt*/)
 {
+    if (!_createPending)
+        return;
+    _createPending = false;
     _rawToken = rawToken;
     ui.tokenEdit->setText(rawToken);
 
-    QString endpointUrl = Client::mcpPassthroughEndpoint();
-    if (endpointUrl.isEmpty()) {
-        endpointUrl = Client::mcpTokenManager() ? Client::mcpTokenManager()->mcpEndpointUrl() : QString();
-        if (endpointUrl.isEmpty()) {
-            endpointUrl = QStringLiteral("http://127.0.0.1:4243/mcp");
-        }
+    const auto endpoint = clientMcpEndpoint();
+    ui.copyJsonButton->setEnabled(!endpoint.isEmpty());
+    if (endpoint.isEmpty()) {
+        ui.jsonEdit->setPlainText(tr("No MCP HTTP endpoint is available from this client."));
     }
-
-    QString json = QStringLiteral(
-        "{\n"
-        "  \"mcpServers\": {\n"
-        "    \"quassel\": {\n"
-        "      \"url\": \"%1\",\n"
-        "      \"headers\": {\n"
-        "        \"Authorization\": \"Bearer %2\"\n"
-        "      }\n"
-        "    }\n"
-        "  }\n"
-        "}\n").arg(endpointUrl, rawToken);
-
-    ui.jsonEdit->setPlainText(json);
+    else {
+        const QJsonObject server{{"url", endpoint}, {"headers", QJsonObject{{"Authorization", QStringLiteral("Bearer ") + rawToken}}}};
+        const QJsonObject config{{"mcpServers", QJsonObject{{"quassel", server}}}};
+        ui.jsonEdit->setPlainText(QString::fromUtf8(QJsonDocument(config).toJson()));
+    }
     ui.stackedWidget->setCurrentIndex(1);
 }
 
 void McpTokenCreateDlg::onTokenCreateFailed(const QString& errorMessage)
 {
-    ui.createButton->setEnabled(true);
+    if (!_createPending)
+        return;
+    _createPending = false;
+    updateFormValidation();
     QMessageBox::warning(this, tr("Failed to Create Token"), errorMessage);
 }
 
@@ -207,7 +223,7 @@ void McpTokensSettingsPage::load()
         connect(Client::mcpTokenManager(), &McpTokenManager::tokensUpdated, this, &McpTokensSettingsPage::onTokensUpdated);
         connect(Client::mcpTokenManager(), &McpTokenManager::tokenRevoked, this, &McpTokensSettingsPage::onTokenRevoked);
         connect(Client::mcpTokenManager(), &McpTokenManager::mcpEnabledSet, this, &McpTokensSettingsPage::updateServerStatus);
-        connect(Client::mcpTokenManager(), &McpTokenManager::mcpEndpointUrlSet, this, &McpTokensSettingsPage::updateServerStatus);
+        connect(Client::mcpTokenManager(), &McpTokenManager::mcpEndpointUrlsSet, this, &McpTokensSettingsPage::updateServerStatus);
     }
 
     if (auto* client = Client::instanceOrNull()) {
@@ -219,6 +235,7 @@ void McpTokensSettingsPage::load()
 
 void McpTokensSettingsPage::updateServerStatus()
 {
+    ui.createTokenButton->setEnabled(Client::isConnected() && Client::isCoreFeatureEnabled(Quassel::Feature::McpTokenReplies));
     if (!Client::isConnected() || !Client::mcpTokenManager()) {
         ui.statusLabel->setText(tr("Not connected to core or MCP feature unavailable"));
         return;
@@ -228,8 +245,8 @@ void McpTokensSettingsPage::updateServerStatus()
     if (!localEndpoint.isEmpty()) {
         ui.statusLabel->setText(tr("MCP passthrough: Running (%1)").arg(localEndpoint));
     }
-    else if (Client::mcpTokenManager()->mcpEnabled()) {
-        ui.statusLabel->setText(tr("MCP Server: Running (%1)").arg(Client::mcpTokenManager()->mcpEndpointUrl()));
+    else if (const auto endpoint = clientMcpEndpoint(); !endpoint.isEmpty()) {
+        ui.statusLabel->setText(tr("MCP Server: Running (%1)").arg(endpoint));
     }
     else {
         ui.statusLabel->setText(tr("MCP is unavailable. Enable a Core MCP transport or connect a Client with passthrough enabled."));

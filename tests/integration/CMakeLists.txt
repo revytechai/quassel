@@ -1,4 +1,5 @@
 quassel_add_test(SqliteStorageTest LIBRARIES Quassel::Core Quassel::Test::Util)
+quassel_add_test(SqliteSchemaTest LIBRARIES Quassel::Core Quassel::Test::Util)
 quassel_add_test(HeadlessSyncTest LIBRARIES Quassel::Client Quassel::Core Quassel::Test::Util)
 quassel_add_test(ChannelSyncTest LIBRARIES Quassel::Client Quassel::UiSupport Quassel::Core Quassel::Test::Util)
 quassel_add_test(MonolithicLifecycleTest LIBRARIES Quassel::Client Quassel::Core Quassel::Test::Util)
@@ -13,6 +14,8 @@ target_include_directories(McpLiveTransportTest PRIVATE
 
 quassel_add_test(McpRelayTlsTest LIBRARIES Quassel::Client Quassel::Core Quassel::Test::Util)
 set_tests_properties(McpRelayTlsTest PROPERTIES
-    ENVIRONMENT "GTEST_FILTER=McpRelayTlsTest.*"
+    ENVIRONMENT "GTEST_FILTER=McpRelayTlsTest.forwardsMcpOverAuthenticatedCoreConnection"
     SKIP_REGULAR_EXPRESSION "The TLS relay test requires"
 )
+add_test(NAME McpDirectStartupTest
+    COMMAND McpRelayTlsTest --gtest_filter=McpRelayTlsTest.startsDirectMcpWithoutAnIrcClientListener)

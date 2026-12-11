@@ -35,7 +35,7 @@ Other compilers may work, but are not officially supported.
 
 As Quassel is a Qt application, you need the Qt SDK supported by the branch you
 are building. Furthermore, the Boost header-only libraries (at least version
-1.54) and CMake 3.20 or later are required. CMake will tell you about any
+1.70) and CMake 3.20 or later are required. CMake will tell you about any
 missing dependencies when configuring the project.
 
 Compiling Quassel - short version
@@ -113,8 +113,10 @@ options here:
 
 -DBUNDLE=ON
     On macOS, the install step builds app bundles and disk images. Quassel
-    signs the finished app bundles ad hoc for local execution. Distribution
-    requiring Gatekeeper approval needs Developer ID signing and notarization.
+    signs the finished app bundles ad hoc for local execution and verifies
+    each disk image. Core, Client, and the combined app have distinct bundle
+    identifiers. Distribution requiring Gatekeeper approval needs Developer
+    ID signing and notarization.
 
 You can find the list of optional packages for additional features in CMake's
 feature summary; install missing packages for enabling the functionality listed

@@ -120,7 +120,7 @@ protected:
      * @return List of SQL query strings and filenames
      */
     std::vector<SqlQueryResource> upgradeQueries(int ver);
-    bool upgradeDb();
+    bool upgradeDb(int installedVersion);
 
     bool watchQuery(QSqlQuery& query);
 
@@ -134,19 +134,16 @@ protected:
      */
     static QString bindableCodec(const QByteArray& codec);
 
+    enum SchemaVersionStatus : int {
+        SchemaMissing = -1,
+        SchemaInvalid = -2,
+    };
+
     int schemaVersion();
-    virtual int installedSchemaVersion() { return -1; };
+    virtual int installedSchemaVersion() { return SchemaMissing; };
 
-    /**
-     * Update the stored schema version number, optionally clearing the record of mid-schema steps
-     *
-     * @param newVersion        New schema version number
-     * @param clearUpgradeStep  If true, clear the record of any in-progress schema upgrades
-     * @return
-     */
-    virtual bool updateSchemaVersion(int newVersion, bool clearUpgradeStep = true) = 0;
-
-    virtual bool setupSchemaVersion(int version) = 0;
+    virtual bool beginTransaction(QSqlDatabase& db) { return db.transaction(); }
+    virtual bool executeSchemaQuery(QSqlQuery& query) { return query.exec(); }
 
     /**
      * Gets the last successful schema upgrade step, or an empty string if no upgrade is in progress
@@ -154,14 +151,6 @@ protected:
      * @return Filename of last successful schema upgrade query, or empty string if not upgrading
      */
     virtual QString schemaVersionUpgradeStep();
-
-    /**
-     * Sets the last successful schema upgrade step
-     *
-     * @param upgradeQuery  The filename of the last successful schema upgrade query
-     * @return True if successfully set, otherwise false
-     */
-    virtual bool setSchemaVersionUpgradeStep(QString upgradeQuery) = 0;
 
     virtual void setConnectionProperties(const QVariantMap& properties, const QProcessEnvironment& environment, bool loadFromEnvironment) = 0;
     virtual QString driverName() = 0;
@@ -180,23 +169,21 @@ protected:
      */
     inline virtual bool initDbSession(QSqlDatabase& /* db */) { return true; }
 
-private slots:
-    void connectionDestroyed();
-
 private:
-    void addConnectionToPool();
+    bool setupSchemaVersion(const QSqlDatabase& db, int version);
+    bool updateSchemaVersion(int newVersion);
+    bool setSchemaVersionUpgradeStep(const QSqlDatabase& db, const QString& upgradeQuery);
+
+    QSqlDatabase addConnectionToPool(QThread* currentThread);
     void dbConnect(QSqlDatabase& db);
 
     int _schemaVersion{0};
-    bool _debug;
+    bool _debug{false};
 
-    static int _nextConnectionId;
     QMutex _connectionPoolMutex;
-    // we let a Connection Object manage each actual db connection
-    // those objects reside in the thread the connection belongs to
-    // which allows us thread safe termination of a connection
+    // Each Connection cleans up its database in the thread that owns it.
     class Connection;
-    QHash<QThread*, Connection*> _connectionPool;
+    QHash<QThread*, QString> _connectionPool;
 };
 
 struct SenderData
@@ -220,10 +207,8 @@ public:
     Connection(const QString& name, QObject* parent = nullptr);
     ~Connection() override;
 
-    inline QLatin1String name() const { return QLatin1String(_name); }
-
 private:
-    QByteArray _name;
+    const QString _name;
 };
 
 // ========================================

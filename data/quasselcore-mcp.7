@@ -9,10 +9,18 @@ Quassel Core exposes optional Model Context Protocol transports for a
 configured core.
 Use the client's MCP token settings to create a bearer credential with the
 scopes required by the client.
+For a remote Core, connect over TLS and use a Core that supports token creation
+replies.
+The full credential appears once in the Client that requests it.
+The settings dialog offers a copyable configuration when it can show an
+active relay or direct endpoint.
 .Sh HTTP
 Start
 .Ic quasselcore --mcp
 to enable the HTTP endpoint.
+In the combined application,
+.Fl -mcp
+enables this listener independently of the listener for Quassel clients.
 By default it listens on the IPv4 and IPv6 loopback addresses on port 4243.
 Use
 .Fl -mcp-listen

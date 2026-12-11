@@ -26,6 +26,7 @@
 #include <QTest>
 
 #include "invocationspy.h"
+#include "mcptokenmanager.h"
 #include "mockedpeer.h"
 #include "syncableobject.h"
 #include "testglobal.h"
@@ -407,6 +408,57 @@ TEST_F(SignalProxyTest, syncableObject)
     ASSERT_TRUE(spy.wait());
     EXPECT_EQ("Bar", clientObject.objectName());
     EXPECT_EQ("Hi Universe", clientObject.stringProperty());
+}
+
+class FakeTokenIssuer : public McpTokenManager
+{
+public:
+    QVariantMap requestCreateTokenWithReply(const QString& name, uint scopes, int expiryDays) override
+    {
+        EXPECT_EQ(expiryDays, 7);
+        return {{"name", name}, {"scopes", scopes}, {"rawToken", QStringLiteral("test-only-token")}};
+    }
+};
+
+TEST_F(SignalProxyTest, tokenReplyGoesOnlyToRequestingPeer)
+{
+    SignalProxy observerProxy{SignalProxy::Client, this};
+    auto* observerPeer = new MockedPeer(this);
+    auto* serverToObserver = new MockedPeer(this);
+    observerPeer->setPeer(serverToObserver);
+    serverToObserver->setPeer(observerPeer);
+    ASSERT_TRUE(observerProxy.addPeer(observerPeer));
+    ASSERT_TRUE(_serverProxy.addPeer(serverToObserver));
+
+    FakeTokenIssuer issuer;
+    McpTokenManager requester;
+    McpTokenManager observer;
+    _serverProxy.synchronize(&issuer);
+    SignalSpy initialized;
+    initialized.connect(&requester, &SyncableObject::initDone);
+    _clientProxy.synchronize(&requester);
+    ASSERT_TRUE(initialized.wait());
+    initialized.connect(&observer, &SyncableObject::initDone);
+    observerProxy.synchronize(&observer);
+    ASSERT_TRUE(initialized.wait());
+
+    EXPECT_CALL(*_clientPeer, Dispatches(SyncMessage(Eq("McpTokenManager"), _, Eq("requestCreateTokenWithReply"),
+                                                    ElementsAre("client token", 1u, 7))));
+    EXPECT_CALL(*_serverPeer, Dispatches(SyncMessage(Eq("McpTokenManager"), _, Eq("receiveCreateTokenWithReply"), _)));
+    EXPECT_CALL(*serverToObserver, Dispatches(_)).Times(0);
+
+    QString rawToken;
+    connect(&requester, &McpTokenManager::tokenCreated, this,
+            [&rawToken](const QString&, const QString& name, const QString& token, const QString&, uint scopes, const QDateTime&) {
+                EXPECT_EQ(name, QStringLiteral("client token"));
+                EXPECT_EQ(scopes, 1u);
+                rawToken = token;
+            });
+    SignalSpy received;
+    received.connect(&requester, &McpTokenManager::tokenCreated);
+    requester.requestCreateTokenWithReply(QStringLiteral("client token"), 1u, 7);
+    ASSERT_TRUE(received.wait());
+    EXPECT_EQ(rawToken, QStringLiteral("test-only-token"));
 }
 
 #include "signalproxytest.moc"

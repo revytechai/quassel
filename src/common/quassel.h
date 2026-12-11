@@ -146,6 +146,7 @@ public:
         SkipIrcCaps,          ///< Control what IRCv3 capabilities are skipped during negotiation
         McpTokenManagement,   ///< Manage per-user MCP tokens, admin user management, and agent policies
         McpClientPassthrough, ///< Relay MCP requests over an encrypted Quassel connection
+        McpTokenReplies,      ///< Receive a newly created MCP token on the requesting connection
     };
     Q_ENUM(Feature)
 

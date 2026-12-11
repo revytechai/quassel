@@ -64,71 +64,78 @@ QString SqliteStorage::description() const
 
 int SqliteStorage::installedSchemaVersion()
 {
-    // only used when there is a singlethread (during startup)
-    // so we don't need locking here
     QSqlQuery query(logDb());
-    query.exec("SELECT value FROM coreinfo WHERE key = 'schemaversion'");
-    if (query.first())
-        return query.value(0).toInt();
-
-    // maybe it's really old... (schema version 0)
-    query.exec("SELECT MAX(version) FROM coreinfo");
-    if (query.first())
-        return query.value(0).toInt();
-
-    return AbstractSqlStorage::installedSchemaVersion();
-}
-
-bool SqliteStorage::updateSchemaVersion(int newVersion, bool clearUpgradeStep)
-{
-    // only used when there is a singlethread (during startup)
-    // so we don't need locking here
-
-    QSqlDatabase db = logDb();
-
-    // Atomically update the schema version and clear the upgrade step, if specified
-    // Note: This will need reworked if "updateSchemaVersion" is ever called within a transaction.
-    db.transaction();
-
-    QSqlQuery query(db);
-    query.prepare("UPDATE coreinfo SET value = :version WHERE key = 'schemaversion'");
-    query.bindValue(":version", newVersion);
-    safeExec(query);
-
-    if (!watchQuery(query)) {
-        qCritical() << "SqliteStorage::updateSchemaVersion(int, bool): Updating schema version failed!";
-        db.rollback();
-        return false;
+    if (!query.exec("SELECT type FROM main.sqlite_master WHERE name = 'coreinfo' COLLATE NOCASE AND type IN ('table', 'view')")) {
+        qCritical() << "Unable to inspect SQLite schema:" << query.lastError().text();
+        return SchemaInvalid;
+    }
+    if (!query.next())
+        return query.lastError().isValid() ? SchemaInvalid : SchemaMissing;
+    if (query.value(0).toString() != QLatin1String{"table"}) {
+        qCritical() << "SQLite coreinfo is not a table.";
+        return SchemaInvalid;
     }
 
-    if (clearUpgradeStep) {
-        // Try clearing the upgrade step if requested
-        if (!setSchemaVersionUpgradeStep("")) {
-            db.rollback();
-            return false;
-        }
+    if (!query.exec("PRAGMA main.table_info('coreinfo')")) {
+        qCritical() << "Unable to inspect SQLite coreinfo columns:" << query.lastError().text();
+        return SchemaInvalid;
     }
 
-    // Successful, commit and return true
-    db.commit();
-    return true;
-}
-
-bool SqliteStorage::setupSchemaVersion(int version)
-{
-    // only used when there is a singlethread (during startup)
-    // so we don't need locking here
-    QSqlQuery query(logDb());
-    query.prepare("INSERT INTO coreinfo (key, value) VALUES ('schemaversion', :version)");
-    query.bindValue(":version", version);
-    query.exec();
-
-    bool success = true;
+    QStringList columns;
+    while (query.next())
+        columns.append(query.value(1).toString().toLower());
     if (query.lastError().isValid()) {
-        qCritical() << "SqliteStorage::setupSchemaVersion(int): Updating schema version failed!";
-        success = false;
+        qCritical() << "Unable to read SQLite coreinfo columns:" << query.lastError().text();
+        return SchemaInvalid;
     }
-    return success;
+
+    const bool legacyLayout = columns.contains(QStringLiteral("version"))
+                              && (columns.size() == 1 || (columns.size() == 2 && columns.contains(QStringLiteral("updateid"))));
+    if (legacyLayout)
+        return legacySchemaVersion(query);
+
+    if (!columns.contains(QStringLiteral("key")) || !columns.contains(QStringLiteral("value")) || columns.contains(QStringLiteral("version"))) {
+        qCritical() << "SQLite coreinfo has an unrecognized layout.";
+        return SchemaInvalid;
+    }
+    return currentSchemaVersion(query);
+}
+
+int SqliteStorage::legacySchemaVersion(QSqlQuery& query)
+{
+    // Version 1 replaces the old table with the key/value layout. Only the old layout may report version 0.
+    if (!query.exec("SELECT CAST(version AS TEXT), typeof(version) FROM main.coreinfo") || !query.next()) {
+        qCritical() << "Unable to read SQLite legacy schema version:" << query.lastError().text();
+        return SchemaInvalid;
+    }
+    do {
+        const QString type = query.value(1).toString();
+        if ((type != QLatin1String{"integer"} && type != QLatin1String{"text"}) || query.value(0).toString() != QLatin1String{"0"}) {
+            qCritical() << "SQLite legacy coreinfo contains an invalid schema version.";
+            return SchemaInvalid;
+        }
+    } while (query.next());
+    return query.lastError().isValid() ? SchemaInvalid : 0;
+}
+
+int SqliteStorage::currentSchemaVersion(QSqlQuery& query)
+{
+    if (!query.exec("SELECT CAST(value AS TEXT), typeof(value) FROM main.coreinfo WHERE key = 'schemaversion'")) {
+        qCritical() << "Unable to read SQLite schema version:" << query.lastError().text();
+        return SchemaInvalid;
+    }
+    if (query.next()) {
+        const QString value = query.value(0).toString();
+        const QString type = query.value(1).toString();
+        bool parsed = false;
+        const int version = value.toInt(&parsed);
+        if ((type == QLatin1String{"integer"} || type == QLatin1String{"text"}) && parsed && version > 0 && value == QString::number(version)
+            && !query.next() && !query.lastError().isValid())
+            return version;
+    }
+
+    qCritical() << "SQLite coreinfo must contain exactly one valid schema version.";
+    return SchemaInvalid;
 }
 
 QString SqliteStorage::schemaVersionUpgradeStep()
@@ -143,38 +150,6 @@ QString SqliteStorage::schemaVersionUpgradeStep()
 
     // Fall back to the default value
     return AbstractSqlStorage::schemaVersionUpgradeStep();
-}
-
-bool SqliteStorage::setSchemaVersionUpgradeStep(QString upgradeQuery)
-{
-    // Only used when there is a singlethread (during startup), so we don't need locking here
-
-    // Intentionally do not wrap in a transaction so other functions can include multiple operations
-    QSqlQuery query(logDb());
-    query.prepare("UPDATE coreinfo SET value = :upgradestep WHERE key = 'schemaupgradestep'");
-    query.bindValue(":upgradestep", upgradeQuery);
-    safeExec(query);
-
-    // Don't wrap with watchQuery to avoid an alarming message in the log when the key is missing
-    // Make sure that the query didn't fail, and that some non-zero number of rows were affected
-    bool success = !query.lastError().isValid() && query.numRowsAffected() != 0;
-
-    if (!success) {
-        // The key might not exist (Quassel 0.13.0 and older).  Try inserting it...
-        query = QSqlQuery(logDb());
-        query.prepare("INSERT INTO coreinfo (key, value) VALUES ('schemaupgradestep', :upgradestep)");
-        query.bindValue(":upgradestep", upgradeQuery);
-        safeExec(query);
-
-        if (!watchQuery(query)) {
-            qCritical() << Q_FUNC_INFO << "Setting schema upgrade step failed!";
-            success = false;
-        }
-        else {
-            success = true;
-        }
-    }
-    return success;
 }
 
 UserId SqliteStorage::addUser(const QString& user, const QString& password, const QString& authenticator)

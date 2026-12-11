@@ -48,6 +48,7 @@ private slots:
 private:
     Ui::McpTokenCreateDlg ui;
     QString _rawToken;
+    bool _createPending{false};
 };
 
 class QTUI_EXPORT McpTokensSettingsPage : public SettingsPage

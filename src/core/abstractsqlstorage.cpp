@@ -20,6 +20,8 @@
 
 #include "abstractsqlstorage.h"
 
+#include <atomic>
+
 #include <QDir>
 #include <QFileInfo>
 #include <QMutexLocker>
@@ -31,30 +33,36 @@
 
 #include "quassel.h"
 
-int AbstractSqlStorage::_nextConnectionId = 0;
 AbstractSqlStorage::AbstractSqlStorage(QObject* parent)
     : Storage(parent)
 {}
 
 AbstractSqlStorage::~AbstractSqlStorage()
 {
-    // disconnect the connections, so their deletion is no longer interesting for us
-    QHash<QThread*, Connection*>::iterator conIter;
-    for (conIter = _connectionPool.begin(); conIter != _connectionPool.end(); ++conIter) {
-        QSqlDatabase::removeDatabase(conIter.value()->name());
-        disconnect(conIter.value(), nullptr, this, nullptr);
+    QStringList connectionNames;
+    {
+        QMutexLocker locker(&_connectionPoolMutex);
+        connectionNames = _connectionPool.values();
     }
+    for (const QString& name : connectionNames)
+        QSqlDatabase::removeDatabase(name);
 }
 
 QSqlDatabase AbstractSqlStorage::logDb()
 {
-    if (!_connectionPool.contains(QThread::currentThread()))
-        addConnectionToPool();
+    QThread* currentThread = QThread::currentThread();
+    QString name;
+    {
+        QMutexLocker locker(&_connectionPoolMutex);
+        name = _connectionPool.value(currentThread);
+    }
 
-    QSqlDatabase db = QSqlDatabase::database(_connectionPool[QThread::currentThread()]->name(), false);
+    if (name.isEmpty() || !QSqlDatabase::contains(name))
+        return addConnectionToPool(currentThread);
 
+    QSqlDatabase db = QSqlDatabase::database(name, false);
     if (!db.isOpen()) {
-        qWarning() << "Database connection" << displayName() << "for thread" << QThread::currentThread()
+        qWarning() << "Database connection" << displayName() << "for thread" << currentThread
                    << "was lost, attempting to reconnect...";
         dbConnect(db);
     }
@@ -62,26 +70,26 @@ QSqlDatabase AbstractSqlStorage::logDb()
     return db;
 }
 
-void AbstractSqlStorage::addConnectionToPool()
+QSqlDatabase AbstractSqlStorage::addConnectionToPool(QThread* currentThread)
 {
-    QMutexLocker locker(&_connectionPoolMutex);
-    // we have to recheck if the connection pool already contains a connection for
-    // this thread. Since now (after the lock) we can only tell for sure
-    if (_connectionPool.contains(QThread::currentThread()))
-        return;
-
-    QThread* currentThread = QThread::currentThread();
-
-    int connectionId = _nextConnectionId++;
-
-    Connection* connection = new Connection(QLatin1String(QString("quassel_%1_con_%2").arg(driverName()).arg(connectionId).toLatin1()));
-    connection->moveToThread(currentThread);
+    static std::atomic_uint nextConnectionId{0};
+    const auto id = nextConnectionId.fetch_add(1, std::memory_order_relaxed);
+    const QString name = QStringLiteral("quassel_%1_con_%2").arg(driverName()).arg(id);
+    auto* connection = new Connection(name);
     connect(this, &QObject::destroyed, connection, &QObject::deleteLater);
-    connect(currentThread, &QObject::destroyed, connection, &QObject::deleteLater);
-    connect(connection, &QObject::destroyed, this, &AbstractSqlStorage::connectionDestroyed);
-    _connectionPool[currentThread] = connection;
+    connect(currentThread, &QThread::finished, connection, &QObject::deleteLater);
+    connect(connection, &QObject::destroyed, this, [this, currentThread, name] {
+        QMutexLocker locker(&_connectionPoolMutex);
+        // A thread address can be reused before its queued cleanup runs.
+        if (_connectionPool.value(currentThread) == name)
+            _connectionPool.remove(currentThread);
+    });
+    {
+        QMutexLocker locker(&_connectionPoolMutex);
+        _connectionPool.insert(currentThread, name);
+    }
 
-    QSqlDatabase db = QSqlDatabase::addDatabase(driverName(), connection->name());
+    QSqlDatabase db = QSqlDatabase::addDatabase(driverName(), name);
     db.setDatabaseName(databaseName());
 
     if (!hostName().isEmpty())
@@ -96,6 +104,7 @@ void AbstractSqlStorage::addConnectionToPool()
     }
 
     dbConnect(db);
+    return db;
 }
 
 void AbstractSqlStorage::dbConnect(QSqlDatabase& db)
@@ -122,23 +131,27 @@ Storage::State AbstractSqlStorage::init(const QVariantMap& settings, const QProc
     if (!db.isValid() || !db.isOpen())
         return NotAvailable;
 
-    if (installedSchemaVersion() == -1) {
+    const int installedVersion = installedSchemaVersion();
+    if (installedVersion == SchemaMissing) {
         qCritical() << "Storage Schema is missing!";
         return NeedsSetup;
     }
 
-    if (installedSchemaVersion() > schemaVersion()) {
+    if (installedVersion == SchemaInvalid)
+        return NotAvailable;
+
+    if (installedVersion > schemaVersion()) {
         qCritical() << "Installed Schema is newer then any known Version.";
         return NotAvailable;
     }
 
-    if (installedSchemaVersion() < schemaVersion()) {
+    if (installedVersion < schemaVersion()) {
         qInfo() << qPrintable(tr("Installed database schema (version %1) is not up to date. Upgrading to "
                                   "version %2...  This may take a while for major upgrades.")
-                                   .arg(installedSchemaVersion())
+                                   .arg(installedVersion)
                                    .arg(schemaVersion()));
         emit dbUpgradeInProgress(true);
-        auto upgradeResult = upgradeDb();
+        auto upgradeResult = upgradeDb(installedVersion);
         emit dbUpgradeInProgress(false);
         if (!upgradeResult) {
             qWarning() << qPrintable(tr("Upgrade failed..."));
@@ -149,7 +162,7 @@ Storage::State AbstractSqlStorage::init(const QVariantMap& settings, const QProc
         qInfo() << qPrintable(tr("Installed database schema successfully upgraded to version %1.").arg(schemaVersion()));
     }
 
-    qInfo() << qPrintable(displayName()) << "storage backend is ready. Schema version:" << installedSchemaVersion();
+    qInfo() << qPrintable(displayName()) << "storage backend is ready. Schema version:" << schemaVersion();
     return IsReady;
 }
 
@@ -203,23 +216,32 @@ bool AbstractSqlStorage::setup(const QVariantMap& settings, const QProcessEnviro
         return false;
     }
 
-    db.transaction();
+    if (!db.transaction()) {
+        qCritical() << "Unable to start database setup transaction:" << db.lastError().text();
+        return false;
+    }
+
     for (const auto& queryResource : setupQueries()) {
         QSqlQuery query(db);
-        query.exec(queryResource.queryString);
-        if (!watchQuery(query)) {
+        const bool executed = query.exec(queryResource.queryString);
+        if (!watchQuery(query) || !executed) {
             qCritical() << qPrintable(QString("Unable to setup Logging Backend!  Setup query failed (step: %1).")
                                       .arg(queryResource.queryFilename));
             db.rollback();
             return false;
         }
     }
-    bool success = setupSchemaVersion(schemaVersion());
-    if (success)
-        db.commit();
-    else
+    if (!setupSchemaVersion(db, schemaVersion())) {
         db.rollback();
-    return success;
+        return false;
+    }
+
+    if (!db.commit()) {
+        qCritical() << "Unable to commit database setup transaction:" << db.lastError().text();
+        db.rollback();
+        return false;
+    }
+    return true;
 }
 
 std::vector<AbstractSqlStorage::SqlQueryResource> AbstractSqlStorage::upgradeQueries(int version)
@@ -233,9 +255,9 @@ std::vector<AbstractSqlStorage::SqlQueryResource> AbstractSqlStorage::upgradeQue
     return queries;
 }
 
-bool AbstractSqlStorage::upgradeDb()
+bool AbstractSqlStorage::upgradeDb(int installedVersion)
 {
-    if (schemaVersion() <= installedSchemaVersion())
+    if (schemaVersion() <= installedVersion)
         return true;
 
     QSqlDatabase db = logDb();
@@ -248,7 +270,7 @@ bool AbstractSqlStorage::upgradeDb()
     const QString previousLaunchUpgradeStep = schemaVersionUpgradeStep();
     bool resumingUpgrade = !previousLaunchUpgradeStep.isEmpty();
 
-    for (int ver = installedSchemaVersion() + 1; ver <= schemaVersion(); ver++) {
+    for (int ver = installedVersion + 1; ver <= schemaVersion(); ver++) {
         for (const auto& queryResource : upgradeQueries(ver)) {
             if (resumingUpgrade) {
                 // An upgrade was interrupted.  Check if this matches the the last successful query.
@@ -270,16 +292,21 @@ bool AbstractSqlStorage::upgradeDb()
 
             // Run the upgrade query
             QSqlQuery query(db);
-            query.exec(queryResource.queryString);
-            if (!watchQuery(query)) {
-                // Individual upgrade query failed, bail out
+            const bool executed = query.exec(queryResource.queryString);
+            if (!watchQuery(query) || !executed) {
                 qCritical() << qPrintable(QString("Unable to upgrade Logging Backend!  Upgrade query in schema version %1 failed (step: %2).")
                                           .arg(QString::number(ver), queryResource.queryFilename));
                 return false;
             }
-            else {
-                // Mark as successful
-                setSchemaVersionUpgradeStep(queryResource.queryFilename);
+            // SQLite schema 1 replaces the table that stores the checkpoint.
+            if (displayName() == QLatin1String{"SQLite"} && ver == 1
+                && queryResource.queryFilename == QLatin1String{"upgrade_000_drop_coreinfo"})
+                continue;
+
+            if (!setSchemaVersionUpgradeStep(db, queryResource.queryFilename)) {
+                qCritical() << "Unable to record the completed database upgrade step" << queryResource.queryFilename
+                            << "for schema version" << ver;
+                return false;
             }
         }
 
@@ -307,7 +334,7 @@ bool AbstractSqlStorage::upgradeDb()
         // and with many of the longest migrations being a single query, this makes upgrade
         // interruptions much more likely to leave the database in a valid intermediate schema
         // version.
-        if (!updateSchemaVersion(ver, true)) {
+        if (!updateSchemaVersion(ver)) {
             // Updating the schema version failed, bail out
             qCritical() << "Unable to upgrade Logging Backend!  Setting schema version" << ver << "failed.";
             return false;
@@ -316,6 +343,77 @@ bool AbstractSqlStorage::upgradeDb()
 
     // If we made it here, everything seems to have worked!
     return true;
+}
+
+bool AbstractSqlStorage::setupSchemaVersion(const QSqlDatabase& db, int version)
+{
+    QSqlQuery query(db);
+    if (!query.prepare("INSERT INTO coreinfo (key, value) VALUES ('schemaversion', :version)")) {
+        watchQuery(query);
+        return false;
+    }
+    query.bindValue(":version", version);
+    const bool executed = executeSchemaQuery(query);
+    return watchQuery(query) && executed;
+}
+
+bool AbstractSqlStorage::updateSchemaVersion(int newVersion)
+{
+    QSqlDatabase db = logDb();
+    if (!beginTransaction(db)) {
+        qCritical() << "Unable to start schema version update:" << db.lastError().text();
+        return false;
+    }
+
+    QSqlQuery query(db);
+    if (!query.prepare("UPDATE coreinfo SET value = :version WHERE key = 'schemaversion'")) {
+        watchQuery(query);
+        db.rollback();
+        return false;
+    }
+    query.bindValue(":version", newVersion);
+    const bool executed = executeSchemaQuery(query);
+    if (!watchQuery(query) || !executed || query.numRowsAffected() != 1) {
+        qCritical() << "Unable to update the schema version row.";
+        db.rollback();
+        return false;
+    }
+
+    if (!setSchemaVersionUpgradeStep(db, QStringLiteral(""))) {
+        db.rollback();
+        return false;
+    }
+
+    if (!db.commit()) {
+        qCritical() << "Unable to commit schema version update:" << db.lastError().text();
+        db.rollback();
+        return false;
+    }
+    return true;
+}
+
+bool AbstractSqlStorage::setSchemaVersionUpgradeStep(const QSqlDatabase& db, const QString& upgradeQuery)
+{
+    QSqlQuery query(db);
+    if (!query.prepare("UPDATE coreinfo SET value = :upgradestep WHERE key = 'schemaupgradestep'")) {
+        watchQuery(query);
+        return false;
+    }
+    query.bindValue(":upgradestep", upgradeQuery);
+    const bool updated = executeSchemaQuery(query);
+    if (!watchQuery(query) || !updated)
+        return false;
+    if (query.numRowsAffected() != 0)
+        return query.numRowsAffected() == 1;
+
+    // The key may be absent in databases created by Quassel 0.13.0 and older.
+    if (!query.prepare("INSERT INTO coreinfo (key, value) VALUES ('schemaupgradestep', :upgradestep)")) {
+        watchQuery(query);
+        return false;
+    }
+    query.bindValue(":upgradestep", upgradeQuery);
+    const bool inserted = executeSchemaQuery(query);
+    return watchQuery(query) && inserted && query.numRowsAffected() == 1;
 }
 
 int AbstractSqlStorage::schemaVersion()
@@ -408,30 +506,17 @@ bool AbstractSqlStorage::watchQuery(QSqlQuery& query)
     return true;
 }
 
-void AbstractSqlStorage::connectionDestroyed()
-{
-    QMutexLocker locker(&_connectionPoolMutex);
-    _connectionPool.remove(sender()->thread());
-}
-
 // ========================================
 //  AbstractSqlStorage::Connection
 // ========================================
 AbstractSqlStorage::Connection::Connection(const QString& name, QObject* parent)
     : QObject(parent)
-    , _name(name.toLatin1())
+    , _name(name)
 {}
 
 AbstractSqlStorage::Connection::~Connection()
 {
-    {
-        QSqlDatabase db = QSqlDatabase::database(name(), false);
-        if (db.isOpen()) {
-            db.commit();
-            db.close();
-        }
-    }
-    QSqlDatabase::removeDatabase(name());
+    QSqlDatabase::removeDatabase(_name);
 }
 
 // ========================================

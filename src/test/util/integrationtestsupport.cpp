@@ -26,6 +26,13 @@
 #include <QByteArray>
 #include <QTemporaryDir>
 
+#ifdef Q_OS_MACOS
+#    include <QCoreApplication>
+#    include <QDebug>
+#    include <QSettings>
+#    include <QUuid>
+#endif
+
 #include "client.h"
 #include "core.h"
 #include "coreconnection.h"
@@ -123,6 +130,35 @@ void initializeEnvironment()
     qputenv("XDG_STATE_HOME", tempPath);
 }
 
+#ifdef Q_OS_MACOS
+void initializeNativePreferences()
+{
+    const auto currentDomain = QCoreApplication::organizationDomain();
+    if (!currentDomain.isEmpty() && currentDomain != Quassel::buildInfo().organizationDomain)
+        return;
+
+    // Native preferences can outlive HOME. Keep one domain for the shared tests
+    // and preserve the domains selected by individual tests or workers.
+    static const auto domain = [] {
+        const auto testDomain = QStringLiteral("org.quassel-irc.integration-test.%1").arg(QUuid::createUuid().toString(QUuid::Id128));
+        // The test runner does not enter QApplication::exec(), so clean up when
+        // its application object is destroyed, including runs with test failures.
+        QObject::connect(QCoreApplication::instance(), &QObject::destroyed, [testDomain] {
+            const auto& buildInfo = Quassel::buildInfo();
+            for (const auto& app : {buildInfo.clientApplicationName, buildInfo.coreApplicationName}) {
+                QSettings settings(QSettings::NativeFormat, QSettings::UserScope, testDomain, app);
+                settings.clear();
+                settings.sync();
+                if (settings.status() != QSettings::NoError)
+                    qWarning() << "Failed to clear integration test preferences for" << app << "in" << testDomain;
+            }
+        });
+        return testDomain;
+    }();
+    QCoreApplication::setOrganizationDomain(domain);
+}
+#endif
+
 }  // namespace
 
 namespace test {
@@ -156,19 +192,23 @@ AbstractMessageProcessor* TestUi::createMessageProcessor(QObject* parent)
 Quassel* QuasselTestSupport::ensureInitialized(Quassel::RunMode runMode)
 {
     static Quassel* quassel = nullptr;
-    static Quassel::RunMode activeRunMode = runMode;
+    static const Quassel::RunMode activeRunMode = runMode;
+    Q_ASSERT(activeRunMode == runMode);
 
-    if (quassel) {
-        Q_ASSERT(activeRunMode == runMode);
-        return quassel;
+    const bool needsInitialization = !quassel;
+    if (needsInitialization) {
+        initializeEnvironment();
+        quassel = new Quassel();
+        Quassel::setupBuildInfo();
     }
 
-    initializeEnvironment();
+#ifdef Q_OS_MACOS
+    // A test using an explicit domain can be the first to initialize Quassel.
+    initializeNativePreferences();
+#endif
 
-    quassel = new Quassel();
-    Quassel::setupBuildInfo();
-    quassel->init(runMode);
-    activeRunMode = runMode;
+    if (needsInitialization)
+        quassel->init(runMode);
     return quassel;
 }
 

@@ -26,6 +26,8 @@
 #include <QFlags>
 #include <QList>
 #include <QString>
+#include <QStringList>
+#include <QVariantList>
 #include <QVariantMap>
 
 #include "syncableobject.h"
@@ -64,24 +66,28 @@ class COMMON_EXPORT McpTokenManager : public SyncableObject
     SYNCABLE_OBJECT
 
     Q_PROPERTY(bool mcpEnabled READ mcpEnabled WRITE setMcpEnabled)
-    Q_PROPERTY(QString mcpEndpointUrl READ mcpEndpointUrl WRITE setMcpEndpointUrl)
+    Q_PROPERTY(QStringList mcpEndpointUrls READ mcpEndpointUrls WRITE setMcpEndpointUrls)
     Q_PROPERTY(bool userIsAdmin READ userIsAdmin WRITE setUserIsAdmin)
 
 public:
     explicit McpTokenManager(QObject* parent = nullptr);
 
     bool mcpEnabled() const { return _mcpEnabled; }
-    QString mcpEndpointUrl() const { return _mcpEndpointUrl; }
+    QStringList mcpEndpointUrls() const { return _mcpEndpointUrls; }
+    QString endpointForClient(const QString& relay, const QString& coreHost, bool internalCore) const;
     bool userIsAdmin() const { return _userIsAdmin; }
 
     const QList<McpTokenInfo>& tokens() const { return _tokens; }
 
-    QVariantMap initTokens() const;
-    void initSetTokens(const QVariantMap& map);
-
 public slots:
+    QVariantList initTokens() const;
+    void initSetTokens(const QVariantList& tokens);
+    void setTokenList(const QVariantList& tokens);
+    virtual QVariantMap requestCreateTokenWithReply(const QString& name, uint scopes, int expiryDays);
+    void receiveCreateTokenWithReply(const QVariantMap& reply);
+
     void setMcpEnabled(bool enabled);
-    void setMcpEndpointUrl(const QString& url);
+    void setMcpEndpointUrls(const QStringList& urls);
     void setUserIsAdmin(bool isAdmin);
 
     virtual void requestCreateToken(const QString& name, uint32_t scopes, int expiryDays);
@@ -89,7 +95,7 @@ public slots:
 
 signals:
     void mcpEnabledSet(bool enabled);
-    void mcpEndpointUrlSet(const QString& url);
+    void mcpEndpointUrlsSet(const QStringList& urls);
     void userIsAdminSet(bool isAdmin);
 
     void tokenCreated(const QString& id, const QString& name, const QString& rawToken, const QString& prefix, uint32_t scopes, const QDateTime& expiresAt);
@@ -98,10 +104,8 @@ signals:
     void tokensUpdated();
 
 protected:
-    void setTokens(const QList<McpTokenInfo>& tokens);
-
     bool _mcpEnabled{false};
-    QString _mcpEndpointUrl;
+    QStringList _mcpEndpointUrls;
     bool _userIsAdmin{false};
     QList<McpTokenInfo> _tokens;
 };

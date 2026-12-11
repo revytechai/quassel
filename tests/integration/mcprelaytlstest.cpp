@@ -61,7 +61,7 @@ public:
     ~DisposablePreferences()
     {
 #ifdef Q_OS_MACOS
-        for (const auto& app : {Quassel::buildInfo().applicationName, Quassel::buildInfo().coreApplicationName}) {
+        for (const auto& app : {Quassel::buildInfo().clientApplicationName, Quassel::buildInfo().coreApplicationName}) {
             QSettings settings(QCoreApplication::organizationDomain(), app);
             settings.clear();
             settings.sync();
@@ -153,6 +153,55 @@ TEST(McpRelayTlsTest, forwardsMcpOverAuthenticatedCoreConnection)
     EXPECT_EQ(core.exitCode(), 0) << core.readAll().constData();
 }
 
+TEST(McpRelayTlsTest, startsDirectMcpWithoutAnIrcClientListener)
+{
+    QTemporaryDir fixture;
+    ASSERT_TRUE(fixture.isValid());
+    auto env = QProcessEnvironment::systemEnvironment();
+    env.remove("QUASSEL_MCP_TOKEN");
+    env.remove("GTEST_TOTAL_SHARDS");
+    env.remove("GTEST_SHARD_INDEX");
+    env.remove("GTEST_SHARD_STATUS_FILE");
+    env.remove("GTEST_REPEAT");
+    env.insert("QUASSEL_RELAY_TEST_ROLE", "direct");
+
+    QProcess worker;
+    worker.setProcessChannelMode(QProcess::MergedChannels);
+    worker.setProcessEnvironment(env);
+    worker.start(QCoreApplication::applicationFilePath(),
+                 {"--gtest_filter=McpRelayTlsProcess.direct", "--configdir", fixture.path(), "--mcp",
+                  "--mcp-listen", "127.0.0.1", "--mcp-port", "0"});
+    if (!worker.waitForFinished(startupTimeoutMs)) {
+        worker.kill();
+        worker.waitForFinished(shutdownTimeoutMs);
+        FAIL() << "The monolithic Core worker did not finish. " << worker.readAll().constData();
+    }
+    ASSERT_EQ(worker.exitStatus(), QProcess::NormalExit);
+    ASSERT_EQ(worker.exitCode(), 0) << worker.readAll().constData();
+    EXPECT_TRUE(worker.readAll().contains("[       OK ] McpRelayTlsProcess.direct"));
+}
+
+TEST(McpRelayTlsProcess, direct)
+{
+    if (qEnvironmentVariable("QUASSEL_RELAY_TEST_ROLE") != "direct")
+        GTEST_SKIP();
+
+    DisposablePreferences preferences;
+    test::QuasselTestSupport::ensureInitialized(Quassel::Monolithic);
+    ASSERT_FALSE(Quassel::isOptionSet("port"));
+    Core core;
+    core.init();
+    ASSERT_TRUE(Core::mcpEndpointUrls().isEmpty());
+    ASSERT_TRUE(Core::setup(fixtureUser, QUuid::createUuid().toString(QUuid::Id128),
+                            "SQLite", {}, "Database", {}).isEmpty());
+    const auto endpoints = Core::mcpEndpointUrls();
+    ASSERT_EQ(endpoints.size(), 1);
+    const QUrl endpoint(endpoints.first());
+    EXPECT_EQ(endpoint.host(), QStringLiteral("127.0.0.1"));
+    EXPECT_EQ(endpoint.path(), QStringLiteral("/mcp"));
+    EXPECT_GT(endpoint.port(), 0);
+}
+
 TEST(McpRelayTlsProcess, core)
 {
     if (qEnvironmentVariable("QUASSEL_RELAY_TEST_ROLE") != "core")
@@ -190,7 +239,7 @@ TEST(McpRelayTlsProcess, core)
     ASSERT_GT(port, 0);
     QSaveFile ready(fixturePath("ready.json"));
     ASSERT_TRUE(ready.open(QIODevice::WriteOnly));
-    const auto payload = QJsonDocument(QJsonObject{{"port", port}, {"token", token}}).toJson(QJsonDocument::Compact);
+    const auto payload = QJsonDocument(QJsonObject{{"port", port}}).toJson(QJsonDocument::Compact);
     ASSERT_EQ(ready.write(payload), payload.size());
     ASSERT_TRUE(ready.commit());
 
@@ -213,8 +262,6 @@ TEST(McpRelayTlsProcess, client)
     QFile ready(fixturePath("ready.json"));
     ASSERT_TRUE(ready.open(QIODevice::ReadOnly));
     const auto config = QJsonDocument::fromJson(ready.readAll()).object();
-    const auto token = config.value("token").toString();
-    ASSERT_FALSE(token.isEmpty());
 
     Client client(test::QuasselTestSupport::createTestUi());
     auto* connection = Client::coreConnection();
@@ -244,6 +291,27 @@ TEST(McpRelayTlsProcess, client)
     const auto* socket = qobject_cast<QSslSocket*>(peer->socket());
     ASSERT_NE(socket, nullptr);
     ASSERT_TRUE(socket->peerCertificate() == certs.front());
+
+    auto* tokens = Client::mcpTokenManager();
+    ASSERT_NE(tokens, nullptr);
+    QSignalSpy initializedTokens(tokens, &McpTokenManager::initDone);
+    ASSERT_TRUE(tokens->isInitialized() || initializedTokens.wait(shutdownTimeoutMs));
+    EXPECT_TRUE(tokens->mcpEndpointUrls().isEmpty());
+    ASSERT_EQ(tokens->tokens().size(), 1);
+    EXPECT_EQ(tokens->tokens().first().name, QStringLiteral("Disposable relay token"));
+
+    QSignalSpy rejected(tokens, &McpTokenManager::tokenCreateFailed);
+    tokens->requestCreateTokenWithReply({}, static_cast<uint32_t>(McpTokenScope::Read), 1);
+    ASSERT_TRUE(!rejected.isEmpty() || rejected.wait(shutdownTimeoutMs));
+
+    QSignalSpy created(tokens, &McpTokenManager::tokenCreated);
+    tokens->requestCreateTokenWithReply("Token from Client", static_cast<uint32_t>(McpTokenScope::Read), 1);
+    ASSERT_TRUE(!created.isEmpty() || created.wait(shutdownTimeoutMs));
+    ASSERT_EQ(created.size(), 1);
+    const auto token = created.first().at(2).toString();
+    ASSERT_FALSE(token.isEmpty());
+    ASSERT_EQ(tokens->tokens().size(), 2);
+    EXPECT_EQ(tokens->tokens().last().name, QStringLiteral("Token from Client"));
 
     const QUrl endpoint(Client::mcpPassthroughEndpoint());
     ASSERT_EQ(endpoint.host(), QStringLiteral("127.0.0.1"));

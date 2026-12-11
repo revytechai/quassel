@@ -46,6 +46,8 @@ documentation.
 ## Model Context Protocol
 
 Start a configured core with `quasselcore --mcp` to enable HTTP MCP.
+In the combined application, `--mcp` can start the HTTP listener
+independently of the listener for Quassel clients.
 The default listeners are loopback addresses on port 4243. Use
 `--mcp-listen` and `--mcp-port` to change them. Non-loopback listeners
 require a valid TLS certificate and key.
@@ -71,8 +73,12 @@ its usual Quassel port for this mode. On Core, `--mcp`
 independently enables direct HTTP or HTTPS access.
 
 Create a token in Quassel Client under **Settings → Remote Cores → MCP
-Tokens**. A passthrough token must belong to the account logged in to
-Core. Use the Read scope for read-only access.
+Tokens** while connected to an updated Core over TLS. The full token
+appears once, in the Client that requested it. Other Client sessions for
+the same account see only token metadata. The dialog offers a copyable
+configuration when it can show an active relay or direct endpoint. A
+passthrough token must belong to the account logged in to Core. Use the
+Read scope for read-only access.
 
 See [quasselcore-mcp(7)](data/quasselcore-mcp.7) for details.
 

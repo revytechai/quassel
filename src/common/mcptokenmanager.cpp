@@ -20,6 +20,8 @@
 
 #include "mcptokenmanager.h"
 
+#include <QHostAddress>
+#include <QUrl>
 #include <QVariantList>
 
 QVariantMap McpTokenInfo::toVariantMap() const
@@ -80,13 +82,46 @@ void McpTokenManager::setMcpEnabled(bool enabled)
     }
 }
 
-void McpTokenManager::setMcpEndpointUrl(const QString& url)
+void McpTokenManager::setMcpEndpointUrls(const QStringList& urls)
 {
-    if (_mcpEndpointUrl != url) {
-        _mcpEndpointUrl = url;
-        SYNC(ARG(url))
-        emit mcpEndpointUrlSet(url);
+    if (_mcpEndpointUrls != urls) {
+        _mcpEndpointUrls = urls;
+        SYNC(ARG(urls))
+        emit mcpEndpointUrlsSet(urls);
     }
+}
+
+QString McpTokenManager::endpointForClient(const QString& relay, const QString& coreHost, bool internalCore) const
+{
+    if (!relay.isEmpty())
+        return relay;
+    if (!_mcpEnabled)
+        return {};
+
+    const QHostAddress coreAddress(coreHost);
+    const bool localCore = internalCore || coreAddress.isLoopback()
+                           || coreHost.compare(QStringLiteral("localhost"), Qt::CaseInsensitive) == 0;
+    for (const auto& endpoint : _mcpEndpointUrls) {
+        QUrl url(endpoint);
+        QHostAddress address(url.host());
+        if (address.isNull() || (address.isLoopback() && !localCore))
+            continue;
+
+        if (address == QHostAddress::AnyIPv4 || address == QHostAddress::AnyIPv6) {
+            if (internalCore) {
+                const QHostAddress loopback(address == QHostAddress::AnyIPv6 ? QHostAddress::LocalHostIPv6 : QHostAddress::LocalHost);
+                url.setHost(loopback.toString());
+            }
+            else {
+                if (coreHost.isEmpty() || (!coreAddress.isNull() && coreAddress.protocol() != address.protocol()))
+                    continue;
+                url.setHost(coreHost);
+            }
+        }
+        if (url.isValid())
+            return url.toString();
+    }
+    return {};
 }
 
 void McpTokenManager::setUserIsAdmin(bool isAdmin)
@@ -98,39 +133,46 @@ void McpTokenManager::setUserIsAdmin(bool isAdmin)
     }
 }
 
-QVariantMap McpTokenManager::initTokens() const
+QVariantList McpTokenManager::initTokens() const
 {
-    QVariantMap map;
-    map["mcpEnabled"] = _mcpEnabled;
-    map["mcpEndpointUrl"] = _mcpEndpointUrl;
-    map["userIsAdmin"] = _userIsAdmin;
-
     QVariantList list;
     for (const auto& token : _tokens) {
         list.append(token.toVariantMap());
     }
-    map["tokens"] = list;
-    return map;
+    return list;
 }
 
-void McpTokenManager::initSetTokens(const QVariantMap& map)
+void McpTokenManager::initSetTokens(const QVariantList& tokens)
 {
-    _mcpEnabled = map.value("mcpEnabled").toBool();
-    _mcpEndpointUrl = map.value("mcpEndpointUrl").toString();
-    _userIsAdmin = map.value("userIsAdmin").toBool();
+    setTokenList(tokens);
+}
 
-    QList<McpTokenInfo> tokenList;
-    const QVariantList list = map.value("tokens").toList();
-    for (const auto& item : list) {
-        tokenList.append(McpTokenInfo::fromVariantMap(item.toMap()));
+void McpTokenManager::setTokenList(const QVariantList& tokens)
+{
+    _tokens.clear();
+    for (const auto& item : tokens) {
+        _tokens.append(McpTokenInfo::fromVariantMap(item.toMap()));
     }
-    setTokens(tokenList);
+    SYNC(ARG(tokens))
+    emit tokensUpdated();
 }
 
-void McpTokenManager::setTokens(const QList<McpTokenInfo>& tokens)
+QVariantMap McpTokenManager::requestCreateTokenWithReply(const QString& name, uint scopes, int expiryDays)
 {
-    _tokens = tokens;
-    emit tokensUpdated();
+    REQUEST(ARG(name), ARG(scopes), ARG(expiryDays))
+    return {};
+}
+
+void McpTokenManager::receiveCreateTokenWithReply(const QVariantMap& reply)
+{
+    const auto error = reply.value("error").toString();
+    if (!error.isEmpty()) {
+        emit tokenCreateFailed(error);
+        return;
+    }
+    emit tokenCreated(reply.value("id").toString(), reply.value("name").toString(),
+                      reply.value("rawToken").toString(), reply.value("prefix").toString(),
+                      reply.value("scopes").toUInt(), reply.value("expiresAt").toDateTime());
 }
 
 void McpTokenManager::requestCreateToken(const QString& name, uint32_t scopes, int expiryDays)

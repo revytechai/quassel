@@ -23,7 +23,9 @@
 #include <QUuid>
 
 #include "core.h"
+#include "coresession.h"
 #include "mcptokenindex.h"
+#include "peer.h"
 #include "quassel.h"
 
 CoreMcpTokenManager::CoreMcpTokenManager(UserId userId, QObject* parent)
@@ -36,25 +38,23 @@ CoreMcpTokenManager::CoreMcpTokenManager(UserId userId, QObject* parent)
 
 void CoreMcpTokenManager::refreshSettings()
 {
-    const bool enabled = Quassel::isOptionSet("mcp") || Quassel::isOptionSet("mcp-stdio");
-    setMcpEnabled(enabled);
-
-    const QString port = Quassel::optionValue("mcp-port");
-    setMcpEndpointUrl(QStringLiteral("http://127.0.0.1:%1/mcp").arg(port.isEmpty() ? QStringLiteral("4243") : port));
+    const auto endpoints = Core::mcpEndpointUrls();
+    setMcpEnabled(!endpoints.isEmpty());
+    setMcpEndpointUrls(endpoints);
 
     setUserIsAdmin(Core::isUserAdmin(_userId));
 }
 
 void CoreMcpTokenManager::loadTokens()
 {
-    _tokens.clear();
     _persistedTokens = Core::getUserSetting(_userId, "McpTokens", QVariantList()).toList();
 
+    // Only public metadata is synchronized to the user's other clients.
+    QVariantList metadata;
     for (const auto& item : _persistedTokens) {
-        _tokens.append(McpTokenInfo::fromVariantMap(item.toMap()));
+        metadata.append(McpTokenInfo::fromVariantMap(item.toMap()).toVariantMap());
     }
-
-    emit tokensUpdated();
+    setTokenList(metadata);
 }
 
 void CoreMcpTokenManager::saveTokens(const QVariantList& rawList)
@@ -71,10 +71,29 @@ void CoreMcpTokenManager::saveTokens(const QVariantList& rawList)
 
 void CoreMcpTokenManager::requestCreateToken(const QString& name, uint32_t scopes, int expiryDays)
 {
+    // The legacy request has no return channel. Only an in-process caller can use its signals.
+    auto* session = qobject_cast<CoreSession*>(parent());
+    if (session && session->signalProxy()->sourcePeer())
+        return;
+    receiveCreateTokenWithReply(createToken(name, scopes, expiryDays));
+}
+
+QVariantMap CoreMcpTokenManager::requestCreateTokenWithReply(const QString& name, uint scopes, int expiryDays)
+{
+    auto* session = qobject_cast<CoreSession*>(parent());
+    auto* peer = session ? session->signalProxy()->sourcePeer() : nullptr;
+    if (!peer || !peer->isSecure()) {
+        return {{"error", tr("A secure Core connection is required to create a token.")}};
+    }
+    // SignalProxy sends the return value back only to the requesting peer.
+    return createToken(name, scopes, expiryDays);
+}
+
+QVariantMap CoreMcpTokenManager::createToken(const QString& name, uint32_t scopes, int expiryDays)
+{
     const QString cleanName = name.trimmed();
     if (cleanName.isEmpty()) {
-        emit tokenCreateFailed(tr("Token name cannot be empty."));
-        return;
+        return {{"error", tr("Token name cannot be empty.")}};
     }
 
     uint32_t cleanScopes = scopes;
@@ -83,8 +102,7 @@ void CoreMcpTokenManager::requestCreateToken(const QString& name, uint32_t scope
     }
 
     if (cleanScopes == 0) {
-        emit tokenCreateFailed(tr("Token must have at least one valid scope."));
-        return;
+        return {{"error", tr("Token must have at least one valid scope.")}};
     }
 
     const QString rawToken = McpTokenIndex::generateRawToken();
@@ -114,7 +132,8 @@ void CoreMcpTokenManager::requestCreateToken(const QString& name, uint32_t scope
     list.append(record);
     saveTokens(list);
 
-    emit tokenCreated(id, cleanName, rawToken, prefix, cleanScopes, expires);
+    return {{"id", id}, {"name", cleanName}, {"rawToken", rawToken}, {"prefix", prefix},
+            {"scopes", cleanScopes}, {"expiresAt", expires}};
 }
 
 void CoreMcpTokenManager::requestRevokeToken(const QString& tokenId)

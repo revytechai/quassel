@@ -7,15 +7,15 @@
 	<key>CFBundleExecutable</key>
 	<string>@BUNDLE_NAME@</string>
 	<key>CFBundleGetInfoString</key>
-	<string>Quassel IRC Client</string>
+	<string>@BUNDLE_DISPLAY_NAME@</string>
 	<key>CFBundleIconFile</key>
 	<string>quassel.icns</string>
 	<key>CFBundleIdentifier</key>
-	<string>org.quassel-irc.client</string>
+	<string>@BUNDLE_IDENTIFIER@</string>
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundleName</key>
-	<string>Quassel IRC Client</string>
+	<string>@BUNDLE_DISPLAY_NAME@</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>

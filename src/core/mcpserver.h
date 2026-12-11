@@ -36,6 +36,7 @@
 #include <QSslCertificate>
 #include <QSslKey>
 #include <QString>
+#include <QStringList>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QThread>
@@ -73,6 +74,7 @@ public:
     QFuture<RelayResponse> queueRelayRequest(UserId user, const QByteArray& request, int peerId = -1);
 
     bool isListening() const;
+    QStringList endpointUrls() const;
     quint16 port() const { return _port; }
     bool isTlsEnabled() const { return _useTls; }
     int activeClientCount() const { return _clients.size(); }

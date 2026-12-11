@@ -144,8 +144,6 @@ protected:
     QString userName() override { return _userName; }
     QString password() override { return _password; }
     int installedSchemaVersion() override;
-    bool updateSchemaVersion(int newVersion, bool clearUpgradeStep) override;
-    bool setupSchemaVersion(int version) override;
 
     /**
      * Gets the last successful schema upgrade step, or an empty string if no upgrade is in progress
@@ -154,17 +152,9 @@ protected:
      */
     QString schemaVersionUpgradeStep() override;
 
-    /**
-     * Sets the last successful schema upgrade step
-     *
-     * @param upgradeQuery  The filename of the last successful schema upgrade query
-     * @return True if successfully set, otherwise false
-     */
-    virtual bool setSchemaVersionUpgradeStep(QString upgradeQuery) override;
-
     void safeExec(QSqlQuery& query);
 
-    bool beginTransaction(QSqlDatabase& db);
+    bool beginTransaction(QSqlDatabase& db) override;
     bool beginReadOnlyTransaction(QSqlDatabase& db);
 
     QSqlQuery executePreparedQuery(const QString& queryname, const QVariantList& params, QSqlDatabase& db);

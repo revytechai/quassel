@@ -36,11 +36,13 @@ public:
 
 public slots:
     void requestCreateToken(const QString& name, uint32_t scopes, int expiryDays) override;
+    QVariantMap requestCreateTokenWithReply(const QString& name, uint scopes, int expiryDays) override;
     void requestRevokeToken(const QString& tokenId) override;
 
     void refreshSettings();
 
 private:
+    QVariantMap createToken(const QString& name, uint32_t scopes, int expiryDays);
     void loadTokens();
     void saveTokens(const QVariantList& rawList);
 
