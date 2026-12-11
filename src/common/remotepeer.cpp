@@ -171,14 +171,13 @@ QTcpSocket* RemotePeer::socket() const
 
 bool RemotePeer::isSecure() const
 {
-    if (socket()) {
-        if (isLocal())
-            return true;
-        auto* sslSocket = qobject_cast<QSslSocket*>(socket());
-        if (sslSocket && sslSocket->isEncrypted())
-            return true;
-    }
-    return false;
+    return socket() && (isLocal() || isEncrypted());
+}
+
+bool RemotePeer::isEncrypted() const
+{
+    const auto* sslSocket = qobject_cast<QSslSocket*>(socket());
+    return sslSocket && sslSocket->isEncrypted();
 }
 
 bool RemotePeer::isLocal() const

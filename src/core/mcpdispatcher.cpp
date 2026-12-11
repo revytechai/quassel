@@ -719,6 +719,9 @@ QJsonObject McpDispatcher::executeTool(const McpAuthContext& auth,
             return makeError(id, ErrInvalidParams, "Invalid params: 'peer_id' is required.");
         }
         const int peerId = args.value("peer_id").toInt();
+        if (auth.relayPeerId >= 0 && auth.userId == effectiveUserId && auth.relayPeerId == peerId) {
+            return makeError(id, ErrInvalidRequest, "Use direct MCP or Quassel to disconnect the peer serving this relay.");
+        }
 
         SessionThread* st = activeSession(effectiveUserId);
         if (!st) {
@@ -747,6 +750,9 @@ QJsonObject McpDispatcher::executeTool(const McpAuthContext& auth,
             return makeError(id, ErrAuthFailed, "Forbidden: 'session_stop' requires Write or Admin scope.");
         }
 
+        if (auth.relayPeerId >= 0 && auth.userId == effectiveUserId) {
+            return makeError(id, ErrInvalidRequest, "Use direct MCP or Quassel to stop the session serving this relay.");
+        }
         const bool confirm = args.value("confirm").toBool(false);
         const QString confirmToken = args.value("confirmation_token").toString().trimmed();
 

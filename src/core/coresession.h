@@ -229,6 +229,10 @@ private slots:
 
 private:
     void processMessages();
+    void relayMcpRequest(const QByteArray& id, const QByteArray& request);
+    void relayMcpResponse(int peerId, const QByteArray& id, const QByteArray& response);
+    static void sendMcpRelayResponse(RemotePeer* peer, const QByteArray& id, const QByteArray& response);
+    QHash<int, QSet<QByteArray>> _pendingMcpRequests;
 
     void loadSettings();
 

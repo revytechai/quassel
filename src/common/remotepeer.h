@@ -59,6 +59,7 @@ public:
 
     bool isOpen() const override;
     bool isSecure() const override;
+    bool isEncrypted() const;
     bool isLocal() const override;
 
     int lag() const override;

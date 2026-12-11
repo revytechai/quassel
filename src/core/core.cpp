@@ -738,6 +738,9 @@ bool Core::startListening()
         _metricsServer->startListening();
     }
 
+    if (_configured && !_mcpServer && Quassel::isOptionSet("mcp-client-passthrough")) {
+        _mcpServer = new McpServer(this);
+    }
     if (_mcpServer && Quassel::isOptionSet("mcp")) {
         _mcpServer->startListening();
     }

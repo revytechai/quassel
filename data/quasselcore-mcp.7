@@ -45,6 +45,22 @@ The HTTP transport does not support an event stream.
 .Ic GET /healthz
 requires no credential.
 It returns HTTP 200 for a configured core or HTTP 503 otherwise.
+.Sh CLIENT PASSTHROUGH
+Start Core with
+.Fl -mcp-client-passthrough
+and Quassel Client with
+.Fl -mcp-passthrough-port Ar port .
+Connect Client to Core over TLS.
+Configure the MCP client on the same machine as Quassel Client with the URL
+shown under MCP Tokens in its settings.
+The URL is bound to the account and the Core's TLS certificate.
+The Core only needs its normal Quassel port in this mode.
+The token must belong to the account logged in to Core.
+Core enforces the same token scopes as for direct HTTP requests.
+Use direct MCP or Quassel to disconnect the peer or stop the session
+that is serving a relay.
+Direct HTTP and HTTPS are enabled independently with
+.Fl -mcp .
 .Sh STANDARD INPUT AND OUTPUT
 On Linux, macOS, and
 .Fx ,

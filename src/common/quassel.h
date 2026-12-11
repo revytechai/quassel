@@ -145,6 +145,7 @@ public:
         LoadBacklogForwards,  ///< Allow loading backlog in ascending order, old to new
         SkipIrcCaps,          ///< Control what IRCv3 capabilities are skipped during negotiation
         McpTokenManagement,   ///< Manage per-user MCP tokens, admin user management, and agent policies
+        McpClientPassthrough, ///< Relay MCP requests over an encrypted Quassel connection
     };
     Q_ENUM(Feature)
 

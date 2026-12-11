@@ -215,7 +215,13 @@ void CoreAuthHandler::handle(const Protocol::RegisterClient& msg)
         }
     }
 
-    _peer->dispatch(Protocol::ClientRegistered(Quassel::Features{}, configured, backends, authenticators, useSsl));
+    const Quassel::Features supported;
+    auto featureNames = supported.toStringList();
+    if (!Quassel::isOptionSet("mcp-client-passthrough")) {
+        featureNames.removeAll(QStringLiteral("McpClientPassthrough"));
+    }
+    const Quassel::Features features(featureNames, supported.toLegacyFeatures());
+    _peer->dispatch(Protocol::ClientRegistered(features, configured, backends, authenticators, useSsl));
 
     // useSsl is only used for the legacy protocol
     if (_legacy && useSsl)

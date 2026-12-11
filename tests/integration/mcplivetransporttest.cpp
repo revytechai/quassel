@@ -42,6 +42,8 @@
 #include <QUuid>
 
 #include "core.h"
+#include "mcpclientrelay.h"
+#include "signalproxy.h"
 #include "client.h"
 #include "integrationtestsupport.h"
 #include "mcpdispatcher.h"
@@ -346,6 +348,96 @@ BufferInfo McpLiveTransportTest::_forbiddenBuf;
 BufferInfo McpLiveTransportTest::_allowedBuf;
 QString McpLiveTransportTest::_adminToken;
 QString McpLiveTransportTest::_agentToken;
+
+TEST_F(McpLiveTransportTest, relayUsesCoreAuthorizationAndScopesWithoutAListener)
+{
+    const auto readToken = setupTestToken(_agentUid, "tok-relay-read", "Relay Read", static_cast<uint32_t>(McpTokenScope::Read));
+    _core->mcpTokenIndex()->reloadUser(_agentUid);
+    McpServer relay;
+    ASSERT_FALSE(relay.isListening());
+
+    const auto call = [&](UserId user, const QString& token, const QString& tool, const QVariantMap& arguments = {}, int peerId = -1) {
+        const QJsonObject request{{"jsonrpc", "2.0"}, {"id", 42}, {"method", "tools/call"},
+                                  {"params", QJsonObject{{"name", tool}, {"arguments", QJsonObject::fromVariantMap(arguments)}}}};
+        const auto bytes = buildRawRequest(4243, "POST", "/mcp",
+                                           {{"Authorization", QStringLiteral("Bearer ") + token}, {"Content-Type", "application/json"}},
+                                           QJsonDocument(request).toJson(QJsonDocument::Compact));
+        return parseHttpResponse(relay.relayHttpRequest(user, bytes, peerId));
+    };
+
+    const auto read = call(_agentUid, readToken, "network_list");
+    ASSERT_EQ(read.statusCode, 200);
+    const auto result = QJsonDocument::fromJson(read.body).object();
+    EXPECT_TRUE(result.contains("result"));
+    EXPECT_TRUE(read.body.contains("TestNet"));
+
+    const auto write = call(_agentUid, readToken, "set_away", {{"message", "Rejected"}});
+    ASSERT_EQ(write.statusCode, 200);
+    EXPECT_TRUE(QJsonDocument::fromJson(write.body).object().contains("error"));
+
+    const auto selfKick = call(_agentUid, _agentToken, "session_kick_peer", {{"peer_id", 7}}, 7);
+    EXPECT_TRUE(selfKick.body.contains("disconnect the peer serving this relay"));
+    const auto selfStop = call(_agentUid, _agentToken, "session_stop", {}, 7);
+    EXPECT_TRUE(selfStop.body.contains("stop the session serving this relay"));
+
+    EXPECT_EQ(call(_adminUid, readToken, "network_list").statusCode, 401);
+    EXPECT_EQ(call(_agentUid, QString(), "network_list").statusCode, 401);
+}
+
+TEST_F(McpLiveTransportTest, relayRejectsIncompleteAndPipelinedRequests)
+{
+    McpServer relay;
+    const QByteArray header("POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 2\r\n\r\n");
+    EXPECT_EQ(parseHttpResponse(relay.relayHttpRequest(_agentUid, header + "{")).statusCode, 400);
+    EXPECT_EQ(parseHttpResponse(relay.relayHttpRequest(_agentUid, header + "{}extra")).statusCode, 400);
+}
+
+TEST_F(McpLiveTransportTest, relayBoundsQueuedCoreWorkAndOutput)
+{
+    McpServer relay;
+    QList<QFuture<McpServer::RelayResponse>> pending;
+    for (int i = 0; i < McpRelayLimits::maxQueuedRequests; ++i) {
+        auto result = relay.queueRelayRequest(_agentUid, {});
+        ASSERT_TRUE(result.isValid());
+        pending.push_back(std::move(result));
+    }
+    EXPECT_FALSE(relay.queueRelayRequest(_agentUid, {}).isValid());
+
+    QCoreApplication::processEvents();
+    for (const auto& result : pending) {
+        ASSERT_TRUE(result.isFinished());
+        EXPECT_EQ(parseHttpResponse(result.result().bytes).statusCode, 400);
+    }
+    EXPECT_FALSE(relay.queueRelayRequest(_agentUid, {}).isValid());
+    pending.clear();
+    EXPECT_TRUE(relay.queueRelayRequest(_agentUid, {}).isValid());
+
+    const auto roomForLargestReply = McpRelayLimits::maxCoreQueuedOutput - McpRelayLimits::maxReplyBytes - McpRelayLimits::frameAllowance;
+    EXPECT_TRUE(McpRelayLimits::canQueueReply(roomForLargestReply, McpRelayLimits::maxReplyBytes));
+    EXPECT_FALSE(McpRelayLimits::canQueueReply(roomForLargestReply + 1, McpRelayLimits::maxReplyBytes));
+    EXPECT_FALSE(McpRelayLimits::canQueueReply(McpRelayLimits::maxCoreQueuedOutput, 1));
+    const auto roomForLargestRequest = McpRelayLimits::maxClientQueuedOutput - McpRelayLimits::maxRequestBytes - McpRelayLimits::frameAllowance;
+    EXPECT_TRUE(McpRelayLimits::canQueueRequest(roomForLargestRequest, McpRelayLimits::maxRequestBytes));
+    EXPECT_FALSE(McpRelayLimits::canQueueRequest(roomForLargestRequest + 1, McpRelayLimits::maxRequestBytes));
+    EXPECT_FALSE(McpRelayLimits::canQueueRequest(McpRelayLimits::maxClientQueuedOutput, 1));
+}
+
+TEST_F(McpLiveTransportTest, clientRelayIsOptInAndRejectsUntrustedLocalRequests)
+{
+    SignalProxy proxy(SignalProxy::Client, nullptr);
+    McpClientRelay relay(&proxy);
+    EXPECT_EQ(relay.port(), 0);
+    ASSERT_TRUE(relay.listen(0));
+
+    const auto offline = sendHttpRequest(relay.port(), "GET", "/healthz", {}, "");
+    EXPECT_EQ(offline.statusCode, 503);
+    const auto badHost = sendHttpRequest(relay.port(), "POST", "/mcp", {{"Host", "anywhere.invalid"}}, "{}");
+    EXPECT_EQ(badHost.statusCode, 403);
+    const auto badOrigin = sendHttpRequest(relay.port(), "POST", "/mcp", {{"Origin", "https://anywhere.invalid"}}, "{}");
+    EXPECT_EQ(badOrigin.statusCode, 403);
+    const auto badFrame = sendHttpRequest(relay.port(), "POST", "/mcp", {{"Transfer-Encoding", "chunked"}}, "{}");
+    EXPECT_EQ(badFrame.statusCode, 400);
+}
 
 TEST_F(McpLiveTransportTest, healthzReturns200AndJson)
 {

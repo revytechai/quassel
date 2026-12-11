@@ -61,6 +61,19 @@ newline-delimited JSON-RPC message per line, with a 1 MiB input limit.
 Provide the bearer credential with `--mcp-token-file` or
 `QUASSEL_MCP_TOKEN`. Protocol replies use stdout and diagnostics use
 stderr. The core closes the transport if queued replies exceed 4 MiB.
+To use the normal encrypted Quassel connection for MCP, start Core with
+`--mcp-client-passthrough` and Client with `--mcp-passthrough-port 4243`.
+Connect Client to Core over TLS. Copy the loopback URL shown in
+**Settings → Remote Cores → MCP Tokens** into your MCP client on the
+same machine. The URL is specific to the account and the Core's TLS
+certificate. Refresh it if the certificate changes. Core only needs
+its usual Quassel port for this mode. On Core, `--mcp`
+independently enables direct HTTP or HTTPS access.
+
+Create a token in Quassel Client under **Settings → Remote Cores → MCP
+Tokens**. A passthrough token must belong to the account logged in to
+Core. Use the Read scope for read-only access.
+
 See [quasselcore-mcp(7)](data/quasselcore-mcp.7) for details.
 
 ## Getting involved

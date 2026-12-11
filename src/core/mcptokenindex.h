@@ -45,6 +45,7 @@ struct McpAuthContext
     McpTokenScopes scopes{McpTokenScope::None};
     bool isAdmin{false};
     AccountType accountType{AccountType::Human};
+    int relayPeerId{-1};
 };
 
 class CORE_EXPORT McpTokenIndex : public QObject

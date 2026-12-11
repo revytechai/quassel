@@ -26,6 +26,7 @@ target_sources(${TARGET} PRIVATE
     corepasswordresolver.cpp
     execwrapper.cpp
     irclistmodel.cpp
+    mcpclientrelay.cpp
     messagefilter.cpp
     messagemodel.cpp
     networkmodel.cpp

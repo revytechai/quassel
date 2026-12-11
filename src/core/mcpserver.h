@@ -27,10 +27,12 @@
 
 #include <QByteArray>
 #include <QElapsedTimer>
+#include <QFuture>
 #include <QHash>
 #include <QList>
 #include <QMap>
 #include <QObject>
+#include <QSemaphore>
 #include <QSslCertificate>
 #include <QSslKey>
 #include <QString>
@@ -39,6 +41,7 @@
 #include <QThread>
 #include <QTimer>
 
+#include "mcprelaylimits.h"
 #include "mcptokenindex.h"
 
 class QSocketNotifier;
@@ -58,15 +61,26 @@ public:
     bool startStdioWithFds(int inFd, int outFd, const QString& rawToken, bool redirectStdout = false);
     void stopStdio();
 
+    // Called on the server thread for an authenticated, encrypted Quassel peer.
+    QByteArray relayHttpRequest(UserId user, const QByteArray& request, int peerId = -1);
+    struct RelayResponse
+    {
+        QByteArray bytes;
+        // Retain the admission slot until the originating thread consumes this result.
+        std::shared_ptr<void> admission;
+    };
+
+    QFuture<RelayResponse> queueRelayRequest(UserId user, const QByteArray& request, int peerId = -1);
+
     bool isListening() const;
     quint16 port() const { return _port; }
     bool isTlsEnabled() const { return _useTls; }
     int activeClientCount() const { return _clients.size(); }
 
     static constexpr int kDefaultMaxConnections = 64;
-    static constexpr int kDefaultRequestTimeoutMs = 15000;
-    static constexpr int kMaxHeaderBytes = 16384;
-    static constexpr int kMaxBodyBytes = 1048576;
+    static constexpr int kDefaultRequestTimeoutMs = McpRelayLimits::timeoutMs;
+    static constexpr int kMaxHeaderBytes = McpRelayLimits::maxHeaderBytes;
+    static constexpr int kMaxBodyBytes = McpRelayLimits::maxBodyBytes;
     static constexpr int kDefaultAuthFailLimit = 10;
     static constexpr int kDefaultAuthFailWindowMs = 60000;
     static constexpr int kMaxTrackedAuthIps = 4096;
@@ -94,6 +108,9 @@ private:
     struct ClientConnection
     {
         QTcpSocket* socket{nullptr};
+        UserId relayUser;
+        int relayPeerId{-1};
+        QByteArray relayReply;
         QByteArray readBuffer;
         bool headersParsed{false};
         bool responded{false};
@@ -119,7 +136,7 @@ private:
     bool parseHttpHeaders(ClientConnection& conn, const QByteArray& headerBytes);
     bool parseContentLengthHeader(ClientConnection& conn);
     bool authenticateHttpRequest(ClientConnection& conn, McpAuthContext& outAuth);
-    bool rejectAuthFailure(QTcpSocket* socket, const QString& peerIp, const QByteArray& wwwAuth, const QByteArray& body);
+    bool rejectAuthFailure(ClientConnection& conn, const QString& peerIp, const QByteArray& wwwAuth, const QByteArray& body);
     void reapIdleConnections();
     void writeStdioFrame(const QByteArray& jsonLine);
     void flushStdioOutput();
@@ -133,11 +150,18 @@ private:
     bool isAuthRateLimited(const QString& peerIp, int* retryAfterSec = nullptr);
     void recordAuthFailure(const QString& peerIp);
     static std::pair<QString, QString> resolveTlsPaths();
+    static QByteArray httpResponse(int statusCode, const QString& statusText,
+                                   const QByteArray& contentType, const QByteArray& body,
+                                   const QMap<QByteArray, QByteArray>& extraHeaders);
+    void respond(ClientConnection& conn, int statusCode, const QString& statusText,
+                 const QByteArray& contentType, const QByteArray& body,
+                 const QMap<QByteArray, QByteArray>& extraHeaders = {});
     void sendHttpResponse(QTcpSocket* socket, int statusCode, const QString& statusText,
                           const QByteArray& contentType, const QByteArray& body,
                           const QMap<QByteArray, QByteArray>& extraHeaders = {});
     bool loadTlsConfiguration(const QString& certPath, const QString& keyPath);
 
+    const std::shared_ptr<QSemaphore> _relaySlots = std::make_shared<QSemaphore>(McpRelayLimits::maxQueuedRequests);
     quint16 _port{4243};
     bool _useTls{false};
     QSslCertificate _cert;
