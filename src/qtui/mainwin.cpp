@@ -1,5 +1,5 @@
 /***************************************************************************
- *   Copyright (C) 2005-2022 by the Quassel Project                        *
+ *   Copyright (C) 2005-2026 by the Quassel Project                        *
  *   devel@quassel-irc.org                                                 *
  *                                                                         *
  *   This program is free software; you can redistribute it and/or modify  *
@@ -20,6 +20,7 @@
 
 #include "mainwin.h"
 
+#include <QActionGroup>
 #include <QIcon>
 #include <QInputDialog>
 #include <QMenuBar>
@@ -28,14 +29,14 @@
 #include <QTableView>
 #include <QToolBar>
 
-#ifdef HAVE_KF5
+#ifdef HAVE_KF6
 #    include <kconfigwidgets_version.h>
 
-#    include <KConfigWidgets/KStandardAction>
-#    include <KWidgetsAddons/KToggleFullScreenAction>
-#    include <KXmlGui/KHelpMenu>
-#    include <KXmlGui/KShortcutsDialog>
-#    include <KXmlGui/KToolBar>
+#    include <KHelpMenu>
+#    include <KShortcutsDialog>
+#    include <KStandardAction>
+#    include <KToggleFullScreenAction>
+#    include <KToolBar>
 #endif
 
 #ifdef Q_WS_X11
@@ -92,6 +93,7 @@
 #include "settingsdlg.h"
 #include "settingspagedlg.h"
 #include "sslinfodlg.h"
+#include "standalonebufferwindow.h"
 #include "statusnotifieritem.h"
 #include "toolbaractionprovider.h"
 #include "topicwidget.h"
@@ -109,10 +111,6 @@
 #endif /* HAVE_KDE */
 #include "systrayanimationnotificationbackend.h"
 
-#ifdef HAVE_LIBSNORE
-#    include "snorenotificationbackend.h"
-#endif
-
 #ifdef HAVE_NOTIFICATION_CENTER
 #    include "osxnotificationbackend.h"
 #endif
@@ -121,6 +119,8 @@
 #    include "dockmanagernotificationbackend.h"
 #endif
 
+#include "adminmanager.h"
+#include "settingspages/adminuserssettingspage.h"
 #include "settingspages/aliasessettingspage.h"
 #include "settingspages/appearancesettingspage.h"
 #include "settingspages/backlogsettingspage.h"
@@ -138,6 +138,7 @@
 #include "settingspages/ignorelistsettingspage.h"
 #include "settingspages/inputwidgetsettingspage.h"
 #include "settingspages/itemviewsettingspage.h"
+#include "settingspages/mcptokenssettingspage.h"
 #include "settingspages/networkssettingspage.h"
 #include "settingspages/notificationssettingspage.h"
 #include "settingspages/topicwidgetsettingspage.h"
@@ -238,9 +239,7 @@ void MainWin::init()
 #ifndef QT_NO_SYSTEMTRAYICON
     QtUi::registerNotificationBackend(new SystrayAnimationNotificationBackend(this));
 #endif
-#ifdef HAVE_LIBSNORE
-    QtUi::registerNotificationBackend(new SnoreNotificationBackend(this));
-#elif !defined(QT_NO_SYSTEMTRAYICON) && !defined(HAVE_KDE)
+#if !defined(QT_NO_SYSTEMTRAYICON) && !defined(HAVE_KDE)
     QtUi::registerNotificationBackend(new SystrayNotificationBackend(this));
 #endif
 
@@ -351,24 +350,35 @@ void MainWin::updateIcon()
     setWindowIcon(icon);
 }
 
+/* #lizard forgives -- legacy Quassel UI action initialization exceeds 100 lines */
 void MainWin::setupActions()
 {
     QAction* action{nullptr};
     ActionCollection* coll = QtUi::actionCollection("General", tr("General"));
 
     // File
+    /* CPD-OFF -- action collection initialization */
     coll->addActions(
-        {{"ConnectCore", new Action(icon::get("connect-quassel"), tr("&Connect to Core..."), coll, this, &MainWin::showCoreConnectionDlg)},
+        {{"ConnectCore", new Action(icon::get({"connect-quassel", "network-connect"}), tr("&Connect to Core..."), coll, this, &MainWin::showCoreConnectionDlg)},
          {"DisconnectCore",
-          new Action(icon::get("disconnect-quassel"), tr("&Disconnect from Core"), coll, Client::instance(), &Client::disconnectFromCore)},
+          new Action(icon::get({"disconnect-quassel", "network-disconnect"}), tr("&Disconnect from Core"), coll, Client::instance(), &Client::disconnectFromCore)},
          {"ChangePassword", new Action(icon::get("dialog-password"), tr("Change &Password..."), coll, this, &MainWin::showPasswordChangeDlg)},
          {"CoreInfo", new Action(icon::get("help-about"), tr("Core &Info..."), coll, this, &MainWin::showCoreInfoDlg)},
          {"ConfigureNetworks",
           new Action(icon::get("configure"), tr("Configure &Networks..."), coll, this, &MainWin::onConfigureNetworksTriggered)},
-         {"Quit", new Action(icon::get("application-exit"), tr("&Quit"), coll, Quassel::instance(), &Quassel::quit, Qt::CTRL + Qt::Key_Q)}});
+         {"Quit", new Action(icon::get("application-exit"), tr("&Quit"), coll, Quassel::instance(), &Quassel::quit, Qt::CTRL | Qt::Key_Q)}});
+    /* CPD-ON */
 
     // View
     coll->addAction("ConfigureBufferViews", new Action(tr("&Configure Chat Lists..."), coll, this, &MainWin::onConfigureViewsTriggered));
+
+    coll->addAction("PopOutCurrentBuffer",
+                    new Action(icon::get({"view-fullscreen", "window-new"}),
+                               tr("&Pop Out Current Chat to New Window"),
+                               coll,
+                               this,
+                               &MainWin::popOutCurrentBuffer,
+                               Qt::CTRL | Qt::ALT | Qt::Key_W));
 
     coll->addAction("ToggleSearchBar", new Action(icon::get("edit-find"), tr("Show &Search Bar"), coll, QKeySequence::Find))->setCheckable(true);
     coll->addAction("ShowAwayLog", new Action(tr("Show Away Log"), coll, this, &MainWin::showAwayLog));
@@ -403,6 +413,14 @@ void MainWin::setupActions()
     coll->addAction("ConfigureQuassel",
                     new Action(icon::get("configure"), tr("&Configure Quassel..."), coll, this, &MainWin::showSettingsDlg, QKeySequence(Qt::Key_F7)))
         ->setMenuRole(QAction::PreferencesRole);
+    coll->addAction("AdminUsers",
+                    new Action(icon::get({"user-group-properties", "system-users", "preferences-system-users"}),
+                               tr("Manage &Users && Agents..."),
+                               coll,
+                               this,
+                               &MainWin::showAdminUsersDlg));
+    coll->action("AdminUsers")->setVisible(false);
+    coll->action("AdminUsers")->setEnabled(false);
 
     // Help
     coll->addAction("AboutQuassel", new Action(icon::get("quassel"), tr("&About Quassel"), coll, this, &MainWin::showAboutDlg))
@@ -426,7 +444,7 @@ void MainWin::setupActions()
                      coll,
                      QtUi::style(),
                      &UiStyle::reload,
-                     QKeySequence(Qt::CTRL + Qt::SHIFT + Qt::Key_R))}});
+                     QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_R))}});
 
     // Other
     coll->addAction("HideCurrentBuffer", new Action(tr("Hide Current Buffer"), coll, this, &MainWin::hideCurrentBuffer, QKeySequence::Close));
@@ -441,21 +459,21 @@ void MainWin::setupActions()
                      coll,
                      this,
                      &MainWin::onFormatApplyColorTriggered,
-                     QKeySequence(Qt::CTRL + Qt::SHIFT + Qt::Key_G))},
+                     QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_G))},
          {"FormatApplyColorFill",
           new Action(icon::get("format-fill-color"),
                      tr("Apply background color"),
                      coll,
                      this,
                      &MainWin::onFormatApplyColorFillTriggered,
-                     QKeySequence(Qt::CTRL + Qt::SHIFT + Qt::Key_B))},
+                     QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_B))},
          {"FormatClear",
           new Action(icon::get("edit-clear"),
                      tr("Clear formatting"),
                      coll,
                      this,
                      &MainWin::onFormatClearTriggered,
-                     QKeySequence(Qt::CTRL + Qt::SHIFT + Qt::Key_C))},
+                     QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_C))},
          {"FormatBold",
           new Action(icon::get("format-text-bold"), tr("Toggle bold"), coll, this, &MainWin::onFormatBoldTriggered, QKeySequence::Bold)},
          {"FormatItalic",
@@ -473,16 +491,16 @@ void MainWin::setupActions()
                      coll,
                      this,
                      &MainWin::onFormatStrikethroughTriggered,
-                     QKeySequence(Qt::CTRL + Qt::SHIFT + Qt::Key_S))}});
+                     QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_S))}});
 
     // Navigation
     coll = QtUi::actionCollection("Navigation", tr("Navigation"));
 
     coll->addActions(
         {{"JumpHotBuffer",
-          new Action(tr("Jump to hot chat"), coll, this, &MainWin::onJumpHotBufferTriggered, QKeySequence(Qt::META + Qt::Key_A))},
+           new Action(tr("Jump to hot chat"), coll, this, &MainWin::onJumpHotBufferTriggered, QKeySequence(Qt::META | Qt::Key_A))},
          {"ActivateBufferFilter",
-          new Action(tr("Activate the buffer search"), coll, this, &MainWin::onBufferSearchTriggered, QKeySequence(Qt::CTRL + Qt::Key_S))}});
+           new Action(tr("Activate the buffer search"), coll, this, &MainWin::onBufferSearchTriggered, QKeySequence(Qt::CTRL | Qt::Key_S))}});
 
     // Jump keys
 #ifdef Q_OS_MAC
@@ -566,14 +584,14 @@ void MainWin::setupActions()
                                coll,
                                this,
                                &MainWin::nextBuffer,
-                               QKeySequence(Qt::ALT + Qt::Key_Down)));
+                               QKeySequence(Qt::ALT | Qt::Key_Down)));
     coll->addAction("PreviousBuffer",
                     new Action(icon::get("go-up"),
                                tr("Go to Previous Chat"),
                                coll,
                                this,
                                &MainWin::previousBuffer,
-                               QKeySequence(Qt::ALT + Qt::Key_Up)));
+                               QKeySequence(Qt::ALT | Qt::Key_Up)));
 }
 
 void MainWin::setupMenus()
@@ -588,7 +606,7 @@ void MainWin::setupMenus()
                                                          << "CoreInfo";
 
     QAction* coreAction;
-    foreach (QString actionName, coreActions) {
+    for (const QString& actionName : coreActions) {
         coreAction = coll->action(actionName);
         _fileMenu->addAction(coreAction);
         flagRemoteCoreOnly(coreAction);
@@ -605,11 +623,38 @@ void MainWin::setupMenus()
     _bufferViewsMenu = _viewMenu->addMenu(tr("&Chat Lists"));
     _bufferViewsMenu->addAction(coll->action("ConfigureBufferViews"));
     _toolbarMenu = _viewMenu->addMenu(tr("&Toolbars"));
+    _themeMenu = _viewMenu->addMenu(tr("Color &Theme"));
+    auto* themeGroup = new QActionGroup(this);
+    themeGroup->setExclusive(true);
+    for (const auto& theme : UiStyle::availableThemes()) {
+        if (theme.id == "custom")
+            continue;
+        QAction* action = _themeMenu->addAction(theme.name);
+        action->setCheckable(true);
+        action->setData(theme.id);
+        themeGroup->addAction(action);
+        if (theme.id == UiStyle::currentTheme())
+            action->setChecked(true);
+        connect(action, &QAction::triggered, this, [action, this]() {
+            UiStyle::setTheme(action->data().toString());
+            QtUi::style()->reload();
+            QtUi::instance()->refreshIconTheme();
+        });
+    }
+    connect(QtUi::style(), &UiStyle::changed, this, &MainWin::updateThemeMenu);
+
+    auto* refreshThemeAction = _viewMenu->addAction(icon::get({"view-refresh", "reload"}), tr("Refresh Theme && Icons"), this, []() {
+        QtUi::style()->reload();
+        QtUi::instance()->refreshIconTheme();
+    });
+    refreshThemeAction->setShortcut(QKeySequence::Refresh);
+
     _viewMenu->addSeparator();
 
     _viewMenu->addAction(coll->action("ToggleMenuBar"));
     _viewMenu->addAction(coll->action("ToggleStatusBar"));
     _viewMenu->addAction(coll->action("ToggleSearchBar"));
+    _viewMenu->addAction(coll->action("PopOutCurrentBuffer"));
 
     coreAction = coll->action("ShowAwayLog");
     flagRemoteCoreOnly(coreAction);
@@ -631,6 +676,7 @@ void MainWin::setupMenus()
     _settingsMenu->addAction(coll->action("ConfigureShortcuts"));
 #endif
     _settingsMenu->addAction(coll->action("ConfigureQuassel"));
+    _settingsMenu->addAction(coll->action("AdminUsers"));
 
     _helpMenu = menuBar()->addMenu(tr("&Help"));
 
@@ -672,7 +718,62 @@ void MainWin::setupBufferWidget()
     _bufferWidget = new BufferWidget(this);
     _bufferWidget->setModel(Client::bufferModel());
     _bufferWidget->setSelectionModel(Client::bufferModel()->standardSelectionModel());
+    connect(Client::bufferModel(), &BufferModel::bufferPopOutRequested, this, &MainWin::popOutBuffer);
+    connect(Client::bufferModel(), &BufferModel::bufferPoppedOutChanged, this, [this](const BufferId&, bool) {
+        BufferId currentId = Client::bufferModel()->currentBuffer();
+        ActionCollection* coll = QtUi::actionCollection("General");
+        if (coll && coll->action("PopOutCurrentBuffer")) {
+            coll->action("PopOutCurrentBuffer")->setEnabled(currentId.isValid() && !hasStandaloneWindow(currentId));
+        }
+    });
     setCentralWidget(_bufferWidget);
+}
+
+void MainWin::popOutCurrentBuffer()
+{
+    BufferId currentId = Client::bufferModel()->currentBuffer();
+    if (currentId.isValid()) {
+        popOutBuffer(currentId);
+    }
+}
+
+void MainWin::popOutBuffer(const BufferId& bufferId)
+{
+    if (!bufferId.isValid())
+        return;
+
+    if (_openStandaloneWindows.contains(bufferId) && !_openStandaloneWindows[bufferId].isNull()) {
+        auto* existing = _openStandaloneWindows[bufferId].data();
+        existing->show();
+        existing->raise();
+        existing->activateWindow();
+        return;
+    }
+
+    auto* window = new StandaloneBufferWindow(bufferId, nullptr);
+    _openStandaloneWindows[bufferId] = window;
+    if (Client::bufferModel()) {
+        Client::bufferModel()->setBufferPoppedOut(bufferId, true);
+    }
+    connect(window, &QObject::destroyed, this, [this, bufferId]() {
+        _openStandaloneWindows.remove(bufferId);
+        if (Client::bufferModel()) {
+            Client::bufferModel()->setBufferPoppedOut(bufferId, false);
+        }
+    });
+    window->show();
+    window->raise();
+    window->activateWindow();
+}
+
+bool MainWin::hasStandaloneWindow(const BufferId& bufferId) const
+{
+    return _openStandaloneWindows.contains(bufferId) && !_openStandaloneWindows[bufferId].isNull();
+}
+
+StandaloneBufferWindow* MainWin::standaloneWindow(const BufferId& bufferId) const
+{
+    return _openStandaloneWindows.value(bufferId, nullptr);
 }
 
 void MainWin::addBufferView(int bufferViewConfigId)
@@ -715,7 +816,7 @@ void MainWin::removeBufferView(int bufferViewConfigId)
 {
     QVariant actionData;
     BufferViewDock* dock;
-    foreach (QAction* action, _bufferViewsMenu->actions()) {
+    for (QAction* action : _bufferViewsMenu->actions()) {
         actionData = action->data();
         if (!actionData.isValid())
             continue;
@@ -934,22 +1035,22 @@ void MainWin::onConfigureViewsTriggered()
 void MainWin::onLockLayoutToggled(bool lock)
 {
     QList<VerticalDock*> docks = findChildren<VerticalDock*>();
-    foreach (VerticalDock* dock, docks) {
+    for (VerticalDock* dock : docks) {
         dock->showTitle(!lock);
     }
 
     QList<NickListDock*> nickdocks = findChildren<NickListDock*>();
-    foreach (NickListDock* nickdock, nickdocks) {
+    for (NickListDock* nickdock : nickdocks) {
         nickdock->setLocked(lock);
     }
 
     QList<BufferViewDock*> bufferdocks = findChildren<BufferViewDock*>();
-    foreach (BufferViewDock* bufferdock, bufferdocks) {
+    for (BufferViewDock* bufferdock : bufferdocks) {
         bufferdock->setLocked(lock);
     }
 
     if (Client::bufferViewManager()) {
-        foreach (ClientBufferViewConfig* config, Client::bufferViewManager()->clientBufferViewConfigs()) {
+        for (ClientBufferViewConfig* config : Client::bufferViewManager()->clientBufferViewConfigs()) {
             config->setLocked(lock);
         }
     }
@@ -1226,7 +1327,7 @@ void MainWin::setConnectedState()
     coll->action("ChangePassword")->setEnabled(true);
     coll->action("CoreInfo")->setEnabled(true);
 
-    foreach (QAction* action, _fileMenu->actions()) {
+    for (QAction* action : _fileMenu->actions()) {
         if (isRemoteCoreOnly(action))
             action->setVisible(!Client::internalCore());
     }
@@ -1256,6 +1357,12 @@ void MainWin::setConnectedState()
     updateIcon();
     systemTray()->setState(SystemTray::Active);
 
+    if (Client::adminManager()) {
+        connect(Client::adminManager(), &AdminManager::isAdminSet, this, &MainWin::updateAdminMenuState);
+        connect(Client::adminManager(), &AdminManager::usersUpdated, this, &MainWin::updateAdminMenuState);
+    }
+    updateAdminMenuState();
+
     if (Client::networkIds().isEmpty()) {
         IrcConnectionWizard* wizard = new IrcConnectionWizard(this, Qt::Sheet);
         wizard->show();
@@ -1278,7 +1385,7 @@ void MainWin::loadLayout()
     QByteArray state = s.value(QString("MainWinState-%1").arg(accountId)).toByteArray();
     _nickListWidget->setVisible(true);
     if (state.isEmpty()) {
-        foreach (BufferViewDock* view, _bufferViews)
+        for (BufferViewDock* view : _bufferViews)
             view->show();
         _layoutLoaded = true;
         return;
@@ -1310,7 +1417,7 @@ void MainWin::disconnectedFromCore()
 
     QVariant actionData;
     BufferViewDock* dock;
-    foreach (QAction* action, _bufferViewsMenu->actions()) {
+    for (QAction* action : _bufferViewsMenu->actions()) {
         actionData = action->data();
         if (!actionData.isValid())
             continue;
@@ -1332,6 +1439,17 @@ void MainWin::disconnectedFromCore()
         Client::bufferModel()->standardSelectionModel()->clearSelection();
     }
     restoreState(s.value("MainWinState").toByteArray());
+
+    for (auto it = _openStandaloneWindows.begin(); it != _openStandaloneWindows.end(); ++it) {
+        if (!it.value().isNull()) {
+            it.value()->deleteLater();
+        }
+        if (Client::bufferModel()) {
+            Client::bufferModel()->setBufferPoppedOut(it.key(), false);
+        }
+    }
+    _openStandaloneWindows.clear();
+
     setDisconnectedState();
 }
 
@@ -1350,6 +1468,7 @@ void MainWin::setDisconnectedState()
     updateIcon();
     systemTray()->setState(SystemTray::Passive);
     _nickListWidget->setVisible(false);
+    updateAdminMenuState();
 }
 
 void MainWin::userAuthenticationRequired(CoreAccount* account, bool* valid, const QString& errorMessage)
@@ -1385,11 +1504,7 @@ void MainWin::handleSslErrors(const QSslSocket* socket, bool* accepted, bool* pe
 {
     QString errorString = "<ul>";
 
-#if QT_VERSION < QT_VERSION_CHECK(5, 15, 0)
-    for (const auto& error : socket->sslErrors()) {
-#else
     for (const auto& error : socket->sslHandshakeErrors()) {
-#endif
         errorString += QString("<li>%1</li>").arg(error.errorString());
     }
     errorString += "</ul>";
@@ -1517,7 +1632,36 @@ void MainWin::awayLogDestroyed()
     _awayLog = nullptr;
 }
 
+void MainWin::updateAdminMenuState()
+{
+    ActionCollection* coll = QtUi::actionCollection("General");
+    QAction* adminAction = coll ? coll->action("AdminUsers") : nullptr;
+    if (adminAction) {
+        bool isAdmin = Client::isConnected()
+            && Client::isCoreFeatureEnabled(Quassel::Feature::McpTokenManagement)
+            && Client::adminManager()
+            && Client::adminManager()->isAdmin();
+        adminAction->setVisible(isAdmin);
+        adminAction->setEnabled(isAdmin);
+    }
+}
+
+void MainWin::showAdminUsersDlg()
+{
+    if (Client::isConnected()
+        && Client::isCoreFeatureEnabled(Quassel::Feature::McpTokenManagement)
+        && Client::adminManager()
+        && Client::adminManager()->isAdmin()) {
+        showSettingsPage(tr("Administration"), tr("Users & Agents"));
+    }
+}
+
 void MainWin::showSettingsDlg()
+{
+    showSettingsPage();
+}
+
+void MainWin::showSettingsPage(const QString& category, const QString& title)
 {
     auto dlg = new SettingsDlg(this);
 
@@ -1559,6 +1703,19 @@ void MainWin::showSettingsDlg()
         dlg->registerSettingsPage(new CoreConnectionSettingsPage(dlg));
     }
 
+    // Category: MCP Tokens & Administration (only presented if core supports McpTokenManagement)
+    if (Client::isCoreFeatureEnabled(Quassel::Feature::McpTokenManagement)) {
+        dlg->registerSettingsPage(new McpTokensSettingsPage(dlg));
+
+        if (Client::adminManager() && Client::adminManager()->isAdmin()) {
+            dlg->registerSettingsPage(new AdminUsersSettingsPage(dlg));
+        }
+    }
+
+    if (!category.isEmpty()) {
+        dlg->selectPage(category, title);
+    }
+
     dlg->show();
 }
 
@@ -1571,7 +1728,7 @@ void MainWin::showShortcutsDlg()
 {
 #ifdef HAVE_KDE
     KShortcutsDialog dlg(KShortcutsEditor::AllActions, KShortcutsEditor::LetterShortcutsDisallowed);
-    foreach (KActionCollection* coll, QtUi::actionCollections()) {
+    for (KActionCollection* coll : QtUi::actionCollections()) {
         dlg.addCollection(coll, coll->property("Category").toString());
     }
     dlg.configure(true);
@@ -1728,19 +1885,27 @@ void MainWin::currentBufferChanged(BufferId buffer)
 {
     if (buffer.isValid())
         Client::instance()->markBufferAsRead(buffer);
+
+    ActionCollection* coll = QtUi::actionCollection("General");
+    if (coll && coll->action("PopOutCurrentBuffer")) {
+        coll->action("PopOutCurrentBuffer")->setEnabled(buffer.isValid() && !hasStandaloneWindow(buffer));
+    }
 }
 
 void MainWin::clientNetworkCreated(NetworkId id)
 {
+    /* CPD-OFF -- network action registration across ui components */
     const Network* net = Client::network(id);
     auto* act = new QAction(net->networkName(), this);
     act->setObjectName(QString("NetworkAction-%1").arg(id.toInt()));
     act->setData(QVariant::fromValue(id));
-    connect(net, &SyncableObject::updatedRemotely, this, &MainWin::clientNetworkUpdated);
+    connect(net, &SyncableObject::updatedRemotely, this, [this, net]() { clientNetworkUpdated(net); });
+    connect(net, &Network::connectionStateSet, this, [this, net]() { clientNetworkUpdated(net); });
     connect(act, &QAction::triggered, this, &MainWin::connectOrDisconnectFromNet);
+    /* CPD-ON */
 
     QAction* beforeAction = nullptr;
-    foreach (QAction* action, _networksMenu->actions()) {
+    for (QAction* action : _networksMenu->actions()) {
         if (!action->data().isValid())  // ignore stock actions
             continue;
         if (net->networkName().localeAwareCompare(action->text()) < 0) {
@@ -1749,11 +1914,13 @@ void MainWin::clientNetworkCreated(NetworkId id)
         }
     }
     _networksMenu->insertAction(beforeAction, act);
+    clientNetworkUpdated(net);
 }
 
-void MainWin::clientNetworkUpdated()
+void MainWin::clientNetworkUpdated(const Network* net)
 {
-    const auto* net = qobject_cast<const Network*>(sender());
+    if (!net)
+        net = qobject_cast<const Network*>(sender());
     if (!net)
         return;
 
@@ -1968,4 +2135,14 @@ void MainWin::onShowResourceTreeTriggered()
 void MainWin::showStatusBarMessage(const QString& message)
 {
     statusBar()->showMessage(message, 10000);
+}
+
+void MainWin::updateThemeMenu()
+{
+    if (!_themeMenu)
+        return;
+    QString current = UiStyle::currentTheme();
+    for (QAction* action : _themeMenu->actions()) {
+        action->setChecked(action->data().toString() == current);
+    }
 }

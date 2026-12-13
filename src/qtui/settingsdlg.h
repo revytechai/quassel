@@ -1,5 +1,5 @@
 /***************************************************************************
- *   Copyright (C) 2005-2022 by the Quassel Project                        *
+ *   Copyright (C) 2005-2026 by the Quassel Project                        *
  *   devel@quassel-irc.org                                                 *
  *                                                                         *
  *   This program is free software; you can redistribute it and/or modify  *
@@ -39,7 +39,8 @@ public:
     inline SettingsPage* currentPage() const { return _currentPage; }
 
 public slots:
-    void selectPage(SettingsPage* sp);  // const QString &category, const QString &title);
+    void selectPage(SettingsPage* sp);
+    void selectPage(const QString& category, const QString& title = QString());
 
 private slots:
     void coreConnectionStateChanged();

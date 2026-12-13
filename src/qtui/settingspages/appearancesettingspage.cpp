@@ -1,5 +1,5 @@
 /***************************************************************************
- *   Copyright (C) 2005-2022 by the Quassel Project                        *
+ *   Copyright (C) 2005-2026 by the Quassel Project                        *
  *   devel@quassel-irc.org                                                 *
  *                                                                         *
  *   This program is free software; you can redistribute it and/or modify  *
@@ -24,6 +24,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileDialog>
+#include <QRegularExpression>
 #include <QStyleFactory>
 
 #include "buffersettings.h"
@@ -51,11 +52,17 @@ AppearanceSettingsPage::AppearanceSettingsPage(QWidget* parent)
     initStyleComboBox();
     initLanguageComboBox();
     initIconThemeComboBox();
+    initThemeComboBox();
 
-    foreach (QComboBox* comboBox, findChildren<QComboBox*>()) {
+    connect(ui.themeComboBox, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) {
+        updateThemeWidgetStates();
+        widgetHasChanged();
+    });
+
+    for (QComboBox* comboBox : findChildren<QComboBox*>()) {
         connect(comboBox, &QComboBox::currentTextChanged, this, &AppearanceSettingsPage::widgetHasChanged);
     }
-    foreach (QCheckBox* checkBox, findChildren<QCheckBox*>()) {
+    for (QCheckBox* checkBox : findChildren<QCheckBox*>()) {
         connect(checkBox, &QAbstractButton::clicked, this, &AppearanceSettingsPage::widgetHasChanged);
     }
 
@@ -78,7 +85,7 @@ void AppearanceSettingsPage::initStyleComboBox()
 {
     QStringList styleList = QStyleFactory::keys();
     ui.styleComboBox->addItem(tr("<System Default>"));
-    foreach (QString style, styleList) {
+    for (const QString& style : styleList) {
         ui.styleComboBox->addItem(style);
     }
 }
@@ -98,16 +105,18 @@ void AppearanceSettingsPage::initLanguageComboBox()
         return;
     }
 
-    QRegExp rx("(qt_)?([a-zA-Z_]+)\\.qm");
-    foreach (QString translationFile, translationFiles) {
-        if (!rx.exactMatch(translationFile))
+    static const QRegularExpression rx(QStringLiteral(R"((qt_)?([a-zA-Z_]+)\.qm)"));
+    for (const QString& translationFile : translationFiles) {
+        const QRegularExpressionMatch match = rx.match(translationFile);
+        if (!match.hasMatch())
             continue;
-        if (!rx.cap(1).isEmpty())
+        if (!match.captured(1).isEmpty())
             continue;
-        QLocale locale(rx.cap(2));
+        QLocale locale(match.captured(2));
         _locales[QLocale::languageToString(locale.language())] = locale;
     }
-    foreach (QString language, _locales.keys()) {
+    const auto languages = _locales.keys();
+    for (const QString& language : languages) {
         ui.languageComboBox->addItem(language);
     }
 }
@@ -122,10 +131,28 @@ void AppearanceSettingsPage::initIconThemeComboBox()
     }
 }
 
+void AppearanceSettingsPage::initThemeComboBox()
+{
+    ui.themeComboBox->clear();
+    for (const auto& theme : UiStyle::availableThemes()) {
+        ui.themeComboBox->addItem(theme.name, theme.id);
+    }
+}
+
+void AppearanceSettingsPage::updateThemeWidgetStates()
+{
+    bool isCustom = (ui.themeComboBox->currentData().toString() == "custom");
+    ui.useCustomStyleSheet->setVisible(isCustom);
+    ui.customStyleSheetPath->setEnabled(isCustom);
+    ui.chooseStyleSheet->setEnabled(isCustom);
+}
+
 void AppearanceSettingsPage::defaults()
 {
     ui.styleComboBox->setCurrentIndex(0);
     ui.languageComboBox->setCurrentIndex(1);
+    ui.themeComboBox->setCurrentIndex(0);
+    updateThemeWidgetStates();
 
     SettingsPage::defaults();
     widgetHasChanged();
@@ -166,6 +193,15 @@ void AppearanceSettingsPage::load()
         ui.iconThemeComboBox->setCurrentIndex(idx > 0 ? idx : 0);
     }
     ui.iconThemeComboBox->setProperty("storedValue", ui.iconThemeComboBox->currentIndex());
+
+    // Theme
+    QString theme = UiStyle::currentTheme();
+    int themeIdx = ui.themeComboBox->findData(theme);
+    if (themeIdx < 0)
+        themeIdx = 0;
+    ui.themeComboBox->setCurrentIndex(themeIdx);
+    ui.themeComboBox->setProperty("storedValue", themeIdx);
+    updateThemeWidgetStates();
 
     // bufferSettings:
     BufferSettings bufferSettings;
@@ -222,9 +258,18 @@ void AppearanceSettingsPage::save()
     }
     ui.iconThemeComboBox->setProperty("storedValue", ui.iconThemeComboBox->currentIndex());
 
-    bool needsStyleReload = ui.useCustomStyleSheet->isChecked() != ui.useCustomStyleSheet->property("storedValue").toBool()
-                            || (ui.useCustomStyleSheet->isChecked()
-                                && ui.customStyleSheetPath->text() != ui.customStyleSheetPath->property("storedValue").toString());
+    QString selectedTheme = ui.themeComboBox->currentData().toString();
+    int storedThemeIdx = ui.themeComboBox->property("storedValue").toInt();
+    bool themeChanged = (ui.themeComboBox->currentIndex() != storedThemeIdx);
+    if (themeChanged) {
+        UiStyle::setTheme(selectedTheme);
+        ui.themeComboBox->setProperty("storedValue", ui.themeComboBox->currentIndex());
+    }
+
+    bool needsStyleReload = themeChanged
+                            || (selectedTheme == "custom"
+                                && (ui.useCustomStyleSheet->isChecked() != ui.useCustomStyleSheet->property("storedValue").toBool()
+                                    || ui.customStyleSheetPath->text() != ui.customStyleSheetPath->property("storedValue").toString()));
 
     BufferSettings bufferSettings;
     int redirectTarget = 0;
@@ -306,6 +351,8 @@ bool AppearanceSettingsPage::testHasChanged()
     if (ui.languageComboBox->currentIndex() != ui.languageComboBox->property("storedValue").toInt())
         return true;
     if (ui.iconThemeComboBox->currentIndex() != ui.iconThemeComboBox->property("storedValue").toInt())
+        return true;
+    if (ui.themeComboBox->currentIndex() != ui.themeComboBox->property("storedValue").toInt())
         return true;
 
     if (SettingsPage::hasChanged(ui.userNoticesInStatusBuffer))

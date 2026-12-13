@@ -1,5 +1,5 @@
 /***************************************************************************
- *   Copyright (C) 2005-2022 by the Quassel Project                        *
+ *   Copyright (C) 2005-2026 by the Quassel Project                        *
  *   devel@quassel-irc.org                                                 *
  *                                                                         *
  *   This program is free software; you can redistribute it and/or modify  *
@@ -22,7 +22,10 @@
 
 #include <memory>
 
+#include <QAbstractItemView>
+#include <QAbstractScrollArea>
 #include <QApplication>
+#include <QComboBox>
 #include <QFile>
 #include <QFileInfo>
 #include <QIcon>
@@ -88,6 +91,8 @@ void QtUi::init()
 
     QtUiSettings uiSettings;
     uiSettings.initAndNotify("UseSystemTrayIcon", this, &QtUi::useSystemTrayChanged, true);
+
+    QApplication::instance()->installEventFilter(this);
 
     GraphicalUi::init();  // needs to be called after the mainWin is initialized
 }
@@ -180,7 +185,7 @@ uint QtUi::invokeNotification(BufferId bufId, AbstractNotificationBackend::Notif
 
     AbstractNotificationBackend::Notification notification(++notificationId, bufId, type, sender, text);
     _notifications.append(notification);
-    foreach (AbstractNotificationBackend* backend, _notificationBackends)
+    for (AbstractNotificationBackend* backend : _notificationBackends)
         backend->notify(notification);
     return notificationId;
 }
@@ -190,7 +195,7 @@ void QtUi::closeNotification(uint notificationId)
     QList<AbstractNotificationBackend::Notification>::iterator i = _notifications.begin();
     while (i != _notifications.end()) {
         if (i->notificationId == notificationId) {
-            foreach (AbstractNotificationBackend* backend, _notificationBackends)
+            for (AbstractNotificationBackend* backend : _notificationBackends)
                 backend->close(notificationId);
             i = _notifications.erase(i);
         }
@@ -204,7 +209,7 @@ void QtUi::closeNotifications(BufferId bufferId)
     QList<AbstractNotificationBackend::Notification>::iterator i = _notifications.begin();
     while (i != _notifications.end()) {
         if (!bufferId.isValid() || i->bufferId == bufferId) {
-            foreach (AbstractNotificationBackend* backend, _notificationBackends)
+            for (AbstractNotificationBackend* backend : _notificationBackends)
                 backend->close(i->notificationId);
             i = _notifications.erase(i);
         }
@@ -247,10 +252,15 @@ void QtUi::bufferMarkedAsRead(BufferId bufferId)
 std::vector<std::pair<QString, QString>> QtUi::availableIconThemes() const
 {
     //: Supported icon theme names
-    static const std::vector<std::pair<QString, QString>> supported{{"breeze", tr("Breeze")},
-                                                                    {"breeze-dark", tr("Breeze Dark")},
+    static const std::vector<std::pair<QString, QString>> supported{
+        {"Papirus-Dark", tr("Papirus Dark")},
+        {"Papirus", tr("Papirus")},
+        {"breeze-dark", tr("Breeze Dark")},
+        {"breeze", tr("Breeze")},
+        {"Yaru-dark", tr("Yaru Dark")},
+        {"Yaru", tr("Yaru")},
 #ifdef WITH_OXYGEN_ICONS
-                                                                    {"oxygen", tr("Oxygen")}
+        {"oxygen", tr("Oxygen")}
 #endif
     };
 
@@ -285,8 +295,103 @@ void QtUi::setupIconTheme()
     }
     themePaths << ":/icons";
     QIcon::setThemeSearchPaths(themePaths);
+    QIcon::setFallbackSearchPaths(themePaths);
 
     refreshIconTheme();
+}
+
+namespace {
+
+QString determineFallbackTheme(const QStringList& availableThemes, const QString& systemIconTheme)
+{
+    UiStyleSettings s;
+    QString fallbackTheme{s.value("Icons/FallbackTheme").toString()};
+    if (!fallbackTheme.isEmpty() && availableThemes.contains(fallbackTheme))
+        return fallbackTheme;
+
+    QString currentTheme = UiStyle::currentTheme();
+    bool isDark = (currentTheme == "dark" || currentTheme == "tokyonight" || currentTheme == "darkmonokai"
+                   || currentTheme == "darksolarized" || currentTheme == "classicdark");
+
+    if (isDark) {
+        if (availableThemes.contains("Papirus-Dark"))
+            return QStringLiteral("Papirus-Dark");
+        if (availableThemes.contains("breeze-dark"))
+            return QStringLiteral("breeze-dark");
+        if (availableThemes.contains("Yaru-dark"))
+            return QStringLiteral("Yaru-dark");
+    }
+    else {
+        if (availableThemes.contains("Papirus"))
+            return QStringLiteral("Papirus");
+        if (availableThemes.contains("breeze"))
+            return QStringLiteral("breeze");
+        if (availableThemes.contains("Yaru"))
+            return QStringLiteral("Yaru");
+    }
+    if (availableThemes.contains(systemIconTheme))
+        return systemIconTheme;
+
+    return availableThemes.first();
+}
+
+QString determineBundledFallback(const QStringList& availableThemes)
+{
+    QString currentTheme = UiStyle::currentTheme();
+    bool isDark = (currentTheme == "dark" || currentTheme == "tokyonight" || currentTheme == "darkmonokai"
+                   || currentTheme == "darksolarized" || currentTheme == "classicdark");
+
+    QString bundledFallback = isDark ? QStringLiteral("breeze-dark") : QStringLiteral("breeze");
+    if (!availableThemes.contains(bundledFallback)) {
+        bundledFallback = isDark ? QStringLiteral("breeze") : QStringLiteral("breeze-dark");
+        if (!availableThemes.contains(bundledFallback) && !availableThemes.isEmpty()) {
+            bundledFallback = availableThemes.first();
+        }
+    }
+    return bundledFallback;
+}
+
+}  // namespace
+
+void QtUi::enforceSolidBackground(QObject* watched)
+{
+    auto* widget = qobject_cast<QWidget*>(watched);
+    if (!widget)
+        return;
+
+    const bool isPopup = widget->inherits("QComboBoxPrivateContainer") || widget->inherits("QMenu") || widget->inherits("QAbstractItemView");
+    if (isPopup) {
+        widget->setAttribute(Qt::WA_TranslucentBackground, false);
+        widget->setAutoFillBackground(true);
+        if (auto* scrollArea = qobject_cast<QAbstractScrollArea*>(widget)) {
+            if (scrollArea->viewport()) {
+                scrollArea->viewport()->setAttribute(Qt::WA_TranslucentBackground, false);
+                scrollArea->viewport()->setAutoFillBackground(true);
+            }
+        }
+    }
+    else if (auto* cb = qobject_cast<QComboBox*>(widget)) {
+        if (cb->view()) {
+            cb->view()->setAttribute(Qt::WA_TranslucentBackground, false);
+            cb->view()->setAutoFillBackground(true);
+            if (cb->view()->viewport()) {
+                cb->view()->viewport()->setAttribute(Qt::WA_TranslucentBackground, false);
+                cb->view()->viewport()->setAutoFillBackground(true);
+            }
+            if (cb->view()->parentWidget()) {
+                cb->view()->parentWidget()->setAttribute(Qt::WA_TranslucentBackground, false);
+                cb->view()->parentWidget()->setAutoFillBackground(true);
+            }
+        }
+    }
+}
+
+bool QtUi::eventFilter(QObject* watched, QEvent* event)
+{
+    if (event->type() == QEvent::Show || event->type() == QEvent::Polish) {
+        enforceSolidBackground(watched);
+    }
+    return GraphicalUi::eventFilter(watched, event);
 }
 
 void QtUi::refreshIconTheme()
@@ -307,16 +412,10 @@ void QtUi::refreshIconTheme()
     }
 
     UiStyleSettings s;
-    QString fallbackTheme{s.value("Icons/FallbackTheme").toString()};
-
-    if (fallbackTheme.isEmpty() || !availableThemes.contains(fallbackTheme)) {
-        if (availableThemes.contains(_systemIconTheme)) {
-            fallbackTheme = _systemIconTheme;
-        }
-        else {
-            fallbackTheme = availableThemes.first();
-        }
-    }
+    QString fallbackTheme = determineFallbackTheme(availableThemes, _systemIconTheme);
+    QString bundledFallback = determineBundledFallback(availableThemes);
+    QIcon::setFallbackThemeName(bundledFallback);
+    QIcon::setFallbackSearchPaths(QIcon::themeSearchPaths());
 
     if (_systemIconTheme.isEmpty() || _systemIconTheme == fallbackTheme || s.value("Icons/OverrideSystemTheme", true).toBool()) {
         // We have a valid fallback theme and want to override the system theme (if it's even defined), so we're basically done
@@ -344,7 +443,7 @@ void QtUi::refreshIconTheme()
         auto xdgDataDirs = qgetenv("XDG_DATA_DIRS");
         if (!xdgDataDirs.isEmpty())
             xdgDataDirs += ":";
-        xdgDataDirs += _dummyThemeDir->path();
+        xdgDataDirs += _dummyThemeDir->path().toUtf8();
         qputenv("XDG_DATA_DIRS", xdgDataDirs);
 
         QIcon::setThemeSearchPaths(QIcon::themeSearchPaths() << _dummyThemeDir->path() + "/icons");
@@ -361,10 +460,10 @@ void QtUi::refreshIconTheme()
     // Write a dummy index file that is sufficient to make QIconLoader happy
     auto indexContents = QString{"[Icon Theme]\n"
                                  "Name=quassel-icon-proxy\n"
-                                 "Inherits=%1,%2\n"
+                                 "Inherits=%1,%2,%3,breeze-dark,breeze\n"
                                  "Directories=apps/32\n"
                                  "[apps/32]\nSize=32\nType=Fixed\n"}
-                             .arg(_systemIconTheme, fallbackTheme);
+                             .arg(_systemIconTheme, fallbackTheme, bundledFallback);
     if (indexFile.write(indexContents.toLatin1()) < 0) {
         qWarning() << "Could not write index file for proxying the system icon theme, using fallback";
         QIcon::setThemeName(fallbackTheme);
@@ -373,4 +472,5 @@ void QtUi::refreshIconTheme()
     }
     indexFile.close();
     QIcon::setThemeName("quassel-icon-proxy");
+    emit iconThemeRefreshed();
 }

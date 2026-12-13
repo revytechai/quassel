@@ -1,5 +1,5 @@
 /***************************************************************************
- *   Copyright (C) 2005-2022 by the Quassel Project                        *
+ *   Copyright (C) 2005-2026 by the Quassel Project                        *
  *   devel@quassel-irc.org                                                 *
  *                                                                         *
  *   This program is free software; you can redistribute it and/or modify  *
@@ -37,10 +37,11 @@ void IrcEncoder::writeTagValue(QByteArray& msg, const QString& value)
 {
     QString it = value;
     msg += it.replace("\\", R"(\\)")
-             .replace(";", R"(\:)")
-             .replace(" ", R"(\s)")
-             .replace("\r", R"(\r)")
-             .replace("\n", R"(\n)");
+               .replace(";", R"(\:)")
+               .replace(" ", R"(\s)")
+               .replace("\r", R"(\r)")
+               .replace("\n", R"(\n)")
+               .toUtf8();
 }
 
 void IrcEncoder::writeTags(QByteArray& msg, const QHash<IrcTagKey, QString>& tags)
@@ -57,10 +58,10 @@ void IrcEncoder::writeTags(QByteArray& msg, const QHash<IrcTagKey, QString>& tag
                 msg += "+";
             }
             if (!key.vendor.isEmpty()) {
-                msg += key.vendor;
+                msg += key.vendor.toUtf8();
                 msg += "/";
             }
-            msg += key.key;
+            msg += key.key.toUtf8();
             if (!tags[key].isEmpty()) {
                 msg += "=";
                 writeTagValue(msg, tags[key]);
@@ -75,13 +76,17 @@ void IrcEncoder::writeTags(QByteArray& msg, const QHash<IrcTagKey, QString>& tag
 void IrcEncoder::writePrefix(QByteArray& msg, const QByteArray& prefix)
 {
     if (!prefix.isEmpty()) {
-        msg += ":" + prefix + " ";
+        QByteArray cleanPrefix = prefix;
+        cleanPrefix.replace('\r', "").replace('\n', "").replace('\0', "");
+        msg += ":" + cleanPrefix + " ";
     }
 }
 
 void IrcEncoder::writeCommand(QByteArray& msg, const QString& cmd)
 {
-    msg += cmd.toUpper().toLatin1();
+    QByteArray cleanCmd = cmd.trimmed().toUpper().toLatin1();
+    cleanCmd.replace('\r', "").replace('\n', "").replace('\0', "");
+    msg += cleanCmd;
 }
 
 void IrcEncoder::writeParams(QByteArray& msg, const QList<QByteArray>& params)
@@ -89,10 +94,13 @@ void IrcEncoder::writeParams(QByteArray& msg, const QList<QByteArray>& params)
     for (int i = 0; i < params.size(); i++) {
         msg += " ";
 
+        QByteArray cleanParam = params[i];
+        cleanParam.replace('\r', "").replace('\n', "").replace('\0', "");
+
         bool isLastParam = i == params.size() - 1;
-        if (isLastParam && (params[i].isEmpty() || params[i].contains(' ') || params[i][0] == ':'))
+        if (isLastParam && (cleanParam.isEmpty() || cleanParam.contains(' ') || cleanParam[0] == ':'))
             msg += ":";
 
-        msg += params[i];
+        msg += cleanParam;
     }
 }

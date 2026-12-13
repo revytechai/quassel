@@ -1,5 +1,5 @@
 /***************************************************************************
- *   Copyright (C) 2005-2022 by the Quassel Project                        *
+ *   Copyright (C) 2005-2026 by the Quassel Project                        *
  *   devel@quassel-irc.org                                                 *
  *                                                                         *
  *   This program is free software; you can redistribute it and/or modify  *
@@ -173,16 +173,12 @@ void ClientAuthHandler::onImplicitTlsSocketEncrypted()
 
     auto* tls_socket = qobject_cast<QSslSocket*>(sender());
     Q_ASSERT(tls_socket);
-#if QT_VERSION < QT_VERSION_CHECK(5, 15, 0)
-    if (!tls_socket->sslErrors().count()) {
-#else
     if (!tls_socket->sslHandshakeErrors().count()) {
-#endif
         // Cert is valid, so we don't want to store it as known
         // That way, a warning will appear in case it becomes invalid at some point
         CoreAccountSettings s;
         s.setAccountValue("SslCert", QString());
-        s.setAccountValue("SslCertDigestVersion", QVariant(QVariant::Int));
+        s.setAccountValue("SslCertDigestVersion", QVariant(QMetaType(QMetaType::Int)));
     }
 
     _probing = true;
@@ -400,12 +396,34 @@ void ClientAuthHandler::login(const QString& user, const QString& password, bool
     _account.setUser(user);
     _account.setPassword(password);
     _account.setStorePassword(remember);
+    _passwordResolver.cancel();
+    _passwordResolver.passwordEntered();
     login();
 }
 
 void ClientAuthHandler::login(const QString& previousError)
 {
     emit statusMessage(tr("Logging in..."));
+
+    if (!previousError.isEmpty())
+        _passwordResolver.loginFailed(&_account);
+
+    const bool secure = (socket() && socket()->isEncrypted()) || isLocal();
+    if (_passwordResolver.shouldQuery(_account, previousError, secure)) {
+        emit statusMessage(tr("Waiting for the system keychain..."));
+        _passwordResolver.query(&_account, this, [this]() {
+            if (!_peer || !socket() || socket()->state() != QAbstractSocket::ConnectedState)
+                return;
+            doLogin(QString());
+        });
+        return;
+    }
+
+    doLogin(previousError);
+}
+
+void ClientAuthHandler::doLogin(const QString& previousError)
+{
     if (_account.user().isEmpty() || _account.password().isEmpty() || !previousError.isEmpty()) {
         bool valid = false;
         emit userAuthenticationRequired(&_account, &valid, previousError);  // *must* be a synchronous call
@@ -413,6 +431,7 @@ void ClientAuthHandler::login(const QString& previousError)
             requestDisconnect(tr("Login canceled"));
             return;
         }
+        _passwordResolver.passwordEntered();
     }
 
     _peer->dispatch(Protocol::Login(_account.user(), _account.password()));
@@ -427,7 +446,7 @@ void ClientAuthHandler::handle(const Protocol::LoginSuccess& msg)
 {
     Q_UNUSED(msg)
 
-    emit loginSuccessful(_account);
+    emit loginSuccessful(_passwordResolver.loginSucceeded(_account));
 }
 
 void ClientAuthHandler::handle(const Protocol::SessionState& msg)
@@ -471,7 +490,7 @@ void ClientAuthHandler::checkAndEnableSsl(bool coreSupportsSsl)
             }
             s.setAccountValue("ShowNoCoreSslWarning", false);
             s.setAccountValue("SslCert", QString());
-            s.setAccountValue("SslCertDigestVersion", QVariant(QVariant::Int));
+            s.setAccountValue("SslCertDigestVersion", QVariant(QMetaType(QMetaType::Int)));
         }
         if (_legacy)
             onConnectionReady();
@@ -486,16 +505,12 @@ void ClientAuthHandler::onSslSocketEncrypted()
     auto* socket = qobject_cast<QSslSocket*>(sender());
     Q_ASSERT(socket);
 
-#if QT_VERSION < QT_VERSION_CHECK(5, 15, 0)
-    if (!socket->sslErrors().count()) {
-#else
     if (!socket->sslHandshakeErrors().count()) {
-#endif
         // Cert is valid, so we don't want to store it as known
         // That way, a warning will appear in case it becomes invalid at some point
         CoreAccountSettings s;
         s.setAccountValue("SslCert", QString());
-        s.setAccountValue("SslCertDigestVersion", QVariant(QVariant::Int));
+        s.setAccountValue("SslCertDigestVersion", QVariant(QMetaType(QMetaType::Int)));
     }
 
     emit encrypted(true);
@@ -524,7 +539,7 @@ void ClientAuthHandler::onSslErrors()
         break;
 
     default:
-        qWarning() << "Certificate digest version" << QString(knownDigestVersion) << "is not supported";
+        qWarning() << "Certificate digest version" << QString::number(static_cast<int>(knownDigestVersion)) << "is not supported";
     }
 
     if (knownDigest != calculatedDigest) {
@@ -543,7 +558,7 @@ void ClientAuthHandler::onSslErrors()
         }
         else {
             s.setAccountValue("SslCert", QString());
-            s.setAccountValue("SslCertDigestVersion", QVariant(QVariant::Int));
+            s.setAccountValue("SslCertDigestVersion", QVariant(QMetaType(QMetaType::Int)));
         }
     }
     else if (knownDigestVersion != ClientAuthHandler::DigestVersion::Latest) {

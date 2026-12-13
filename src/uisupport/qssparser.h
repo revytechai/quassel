@@ -1,5 +1,5 @@
 /***************************************************************************
- *   Copyright (C) 2005-2022 by the Quassel Project                        *
+ *   Copyright (C) 2005-2026 by the Quassel Project                        *
  *   devel@quassel-irc.org                                                 *
  *                                                                         *
  *   This program is free software; you can redistribute it and/or modify  *
@@ -22,9 +22,10 @@
 
 #include <utility>
 
+#include "uisupport-export.h"
 #include "uistyle.h"
 
-class QssParser
+class UISUPPORT_EXPORT QssParser
 {
     Q_DECLARE_TR_FUNCTIONS(QssParser)
 

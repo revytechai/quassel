@@ -1,5 +1,5 @@
 /***************************************************************************
- *   Copyright (C) 2005-2022 by the Quassel Project                        *
+ *   Copyright (C) 2005-2026 by the Quassel Project                        *
  *   devel@quassel-irc.org                                                 *
  *                                                                         *
  *   This program is free software; you can redistribute it and/or modify  *
@@ -22,7 +22,10 @@
 
 #include <utility>
 
+#include <QDir>
+#include <QFileInfo>
 #include <QHostAddress>
+#include <QSettings>
 #include <QSslSocket>
 #include <QStringList>
 
@@ -48,7 +51,7 @@ QString CoreAccountSettings::keyForNotify(const QString& key) const
 QList<AccountId> CoreAccountSettings::knownAccounts() const
 {
     QList<AccountId> ids;
-    foreach (const QString& key, localChildGroups()) {
+    for (const QString& key : localChildGroups()) {
         AccountId acc = key.toInt();
         if (acc.isValid())
             ids << acc;
@@ -99,7 +102,8 @@ void CoreAccountSettings::setAutoConnectToFixedAccount(bool b)
 void CoreAccountSettings::storeAccountData(AccountId id, const QVariantMap& data)
 {
     QString base = QString::number(id.toInt());
-    foreach (const QString& key, data.keys()) {
+    const auto dataKeys = data.keys();
+    for (const QString& key : dataKeys) {
         setLocalValue(base + "/" + key, data.value(key));
     }
 
@@ -111,7 +115,7 @@ QVariantMap CoreAccountSettings::retrieveAccountData(AccountId id) const
 {
     QVariantMap map;
     QString base = QString::number(id.toInt());
-    foreach (const QString& key, localChildKeys(base)) {
+    for (const QString& key : localChildKeys(base)) {
         map[key] = localValue(base + "/" + key);
     }
 
@@ -180,7 +184,7 @@ QHash<int, BufferId> CoreAccountSettings::jumpKeyMap() const
 void CoreAccountSettings::setBufferViewOverlay(const QSet<int>& viewIds)
 {
     QVariantList variants;
-    foreach (int viewId, viewIds) {
+    for (int viewId : viewIds) {
         variants << QVariant::fromValue(viewId);
     }
     setAccountValue("BufferViewOverlay", variants);
@@ -203,8 +207,62 @@ void CoreAccountSettings::removeAccount(AccountId id)
 
 void CoreAccountSettings::clearAccounts()
 {
-    foreach (const QString& key, localChildGroups())
+    for (const QString& key : localChildGroups())
         removeLocalKey(key);
+}
+
+bool CoreAccountSettings::checkAndMigrateFlatpakConfig(const QString& flatpakConfigPath)
+{
+    QString path = flatpakConfigPath;
+    if (path.isEmpty()) {
+        path = QDir::homePath() + "/.var/app/org.quassel_irc.QuasselClient/config/quassel-irc.org/quasselclient.conf";
+    }
+
+    QFileInfo info(path);
+    if (!info.exists() || !info.isReadable()) {
+        return false;
+    }
+
+    QSettings flatpakSettings(path, QSettings::IniFormat);
+    flatpakSettings.beginGroup("CoreAccounts");
+    QStringList childGroups = flatpakSettings.childGroups();
+    if (childGroups.isEmpty()) {
+        flatpakSettings.endGroup();
+        return false;
+    }
+
+    for (const QString& group : childGroups) {
+        AccountId id = group.toInt();
+        if (!id.isValid())
+            continue;
+
+        flatpakSettings.beginGroup(group);
+        QVariantMap map;
+        for (const QString& key : flatpakSettings.childKeys()) {
+            map[key] = flatpakSettings.value(key);
+        }
+        flatpakSettings.endGroup();
+
+        if (!map.isEmpty()) {
+            storeAccountData(id, map);
+        }
+    }
+
+    int autoConnectAccount = flatpakSettings.value("AutoConnectAccount", 0).toInt();
+    if (autoConnectAccount > 0) {
+        setAutoConnectAccount(AccountId(autoConnectAccount));
+    }
+    bool autoConnectStartup = flatpakSettings.value("AutoConnectOnStartup", false).toBool();
+    setAutoConnectOnStartup(autoConnectStartup);
+    bool autoConnectFixed = flatpakSettings.value("AutoConnectToFixedAccount", false).toBool();
+    setAutoConnectToFixedAccount(autoConnectFixed);
+    int lastAcct = flatpakSettings.value("LastAccount", 0).toInt();
+    if (lastAcct > 0) {
+        setLastAccount(AccountId(lastAcct));
+    }
+
+    flatpakSettings.endGroup();
+    return true;
 }
 
 /***********************************************************************************************/

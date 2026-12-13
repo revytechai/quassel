@@ -1,5 +1,5 @@
 /***************************************************************************
- *   Copyright (C) 2005-2022 by the Quassel Project                        *
+ *   Copyright (C) 2005-2026 by the Quassel Project                        *
  *   devel@quassel-irc.org                                                 *
  *                                                                         *
  *   This program is free software; you can redistribute it and/or modify  *
@@ -62,6 +62,7 @@ public:
     inline static ContextMenuActionProvider* contextMenuActionProvider();
     inline static ToolBarActionProvider* toolBarActionProvider();
     inline static UiStyle* uiStyle();
+    static void setUiStyle(UiStyle*);
     inline static QWidget* mainWidget();
 
     //! Force the main widget to the front and focus it (may not work in all window systems)
@@ -103,7 +104,6 @@ protected:
 
     void setContextMenuActionProvider(ContextMenuActionProvider*);
     void setToolBarActionProvider(ToolBarActionProvider*);
-    void setUiStyle(UiStyle*);
 
     bool eventFilter(QObject* obj, QEvent* event) override;
 

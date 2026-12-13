@@ -1,5 +1,5 @@
 /***************************************************************************
- *   Copyright (C) 2005-2022 by the Quassel Project                        *
+ *   Copyright (C) 2005-2026 by the Quassel Project                        *
  *   devel@quassel-irc.org                                                 *
  *                                                                         *
  *   This program is free software; you can redistribute it and/or modify  *
@@ -24,6 +24,7 @@
 
 #include <QItemSelectionModel>
 #include <QPair>
+#include <QSet>
 #include <QSortFilterProxyModel>
 
 #include "network.h"
@@ -54,9 +55,24 @@ public:
     inline QModelIndex currentIndex() { return standardSelectionModel()->currentIndex(); }
     inline BufferId currentBuffer() { return currentIndex().data(NetworkModel::BufferIdRole).value<BufferId>(); }
 
+    bool isBufferPoppedOut(const BufferId& bufferId) const { return _poppedOutBuffers.contains(bufferId); }
+    void setBufferPoppedOut(const BufferId& bufferId, bool poppedOut)
+    {
+        if (poppedOut)
+            _poppedOutBuffers.insert(bufferId);
+        else
+            _poppedOutBuffers.remove(bufferId);
+        emit bufferPoppedOutChanged(bufferId, poppedOut);
+    }
+
+signals:
+    void bufferPopOutRequested(const BufferId& bufferId);
+    void bufferPoppedOutChanged(const BufferId& bufferId, bool isPoppedOut);
+
 public slots:
     void setCurrentIndex(const QModelIndex& newCurrent);
     void switchToBuffer(const BufferId& bufferId);
+    void popOutBuffer(const BufferId& bufferId);
     void switchToBufferIndex(const QModelIndex& bufferIdx);
     void switchToOrJoinBuffer(NetworkId network, const QString& bufferName, bool isQuery = false);
     void switchToOrStartQuery(NetworkId network, const QString& nick) { switchToOrJoinBuffer(network, nick, true); }
@@ -74,4 +90,5 @@ private:
 
     SelectionModelSynchronizer _selectionModelSynchronizer;
     QPair<NetworkId, QString> _bufferToSwitchTo;
+    QSet<BufferId> _poppedOutBuffers;
 };

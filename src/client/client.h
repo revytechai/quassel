@@ -1,5 +1,5 @@
 /***************************************************************************
- *   Copyright (C) 2005-2022 by the Quassel Project                        *
+ *   Copyright (C) 2005-2026 by the Quassel Project                        *
  *   devel@quassel-irc.org                                                 *
  *                                                                         *
  *   This program is free software; you can redistribute it and/or modify  *
@@ -39,6 +39,9 @@
 class Message;
 class MessageModel;
 class AbstractMessageProcessor;
+
+class AdminManager;
+class McpTokenManager;
 
 class Identity;
 class CertIdentity;
@@ -112,6 +115,7 @@ public:
     static void createNetwork(const NetworkInfo& info, const QStringList& persistentChannels = QStringList());
     static void updateNetwork(const NetworkInfo& info);
     static void removeNetwork(NetworkId id);
+    static void addNetwork(Network*);
 
     static inline NetworkModel* networkModel() { return instance()->_networkModel; }
     static inline BufferModel* bufferModel() { return instance()->_bufferModel; }
@@ -167,6 +171,9 @@ public:
 
     static void changePassword(const QString& oldPassword, const QString& newPassword);
     static void kickClient(int peerId);
+
+    static McpTokenManager* mcpTokenManager();
+    static AdminManager* adminManager();
 
     void displayIgnoreList(QString ignoreRule) { emit showIgnoreList(ignoreRule); }
 
@@ -306,7 +313,6 @@ private:
      */
     void requestLegacyCoreInfo();
 
-    static void addNetwork(Network*);
 
     SignalProxy* _signalProxy{nullptr};
     std::unique_ptr<AbstractUi> _mainUi;
@@ -324,6 +330,8 @@ private:
     NetworkConfig* _networkConfig{nullptr};
     ClientIgnoreListManager* _ignoreListManager{nullptr};
     HighlightRuleManager* _highlightRuleManager{nullptr};
+    McpTokenManager* _mcpTokenManager{nullptr};
+    AdminManager* _adminManager{nullptr};
     ClientTransferManager* _transferManager{nullptr};
     TransferModel* _transferModel{nullptr};
 

@@ -1,5 +1,5 @@
 /***************************************************************************
- *   Copyright (C) 2005-2022 by the Quassel Project                        *
+ *   Copyright (C) 2005-2026 by the Quassel Project                        *
  *   devel@quassel-irc.org                                                 *
  *                                                                         *
  *   This program is free software; you can redistribute it and/or modify  *
@@ -90,6 +90,11 @@ void BufferModel::switchToBuffer(const BufferId& bufferId)
 {
     QModelIndex source_index = Client::networkModel()->bufferIndex(bufferId);
     setCurrentIndex(mapFromSource(source_index));
+}
+
+void BufferModel::popOutBuffer(const BufferId& bufferId)
+{
+    emit bufferPopOutRequested(bufferId);
 }
 
 void BufferModel::switchToBufferIndex(const QModelIndex& bufferIdx)

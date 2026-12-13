@@ -1,5 +1,5 @@
 /***************************************************************************
- *   Copyright (C) 2005-2022 by the Quassel Project                        *
+ *   Copyright (C) 2005-2026 by the Quassel Project                        *
  *   devel@quassel-irc.org                                                 *
  *                                                                         *
  *   This program is free software; you can redistribute it and/or modify  *
@@ -25,8 +25,11 @@
 
 #include <QApplication>
 #include <QColor>
+#include <QRegularExpression>
+#include <QStyle>
 
 #include "buffersettings.h"
+#include "graphicalui.h"
 #include "icon.h"
 #include "qssparser.h"
 #include "quassel.h"
@@ -78,7 +81,6 @@ UiStyle::UiStyle(QObject* parent)
 {
     static bool registered = []() {
         qRegisterMetaType<FormatList>();
-        qRegisterMetaTypeStreamOperators<FormatList>();
         return true;
     }();
     Q_UNUSED(registered)
@@ -119,6 +121,49 @@ UiStyle::~UiStyle()
     qDeleteAll(_metricsCache);
 }
 
+QList<UiStyle::ThemeInfo> UiStyle::availableThemes()
+{
+    static const QList<ThemeInfo> themes = {
+        {QStringLiteral("default"), QCoreApplication::translate("UiStyle", "Default (Light)"), QStringLiteral("stylesheets/default.qss")},
+        {QStringLiteral("dark"), QCoreApplication::translate("UiStyle", "Modern Dark"), QStringLiteral("stylesheets/dark.qss")},
+        {QStringLiteral("miami-cyberpunk"), QCoreApplication::translate("UiStyle", "Miami Cyberpunk"), QStringLiteral("stylesheets/miami-cyberpunk.qss")},
+        {QStringLiteral("tokyonight"), QCoreApplication::translate("UiStyle", "Tokyo Night"), QStringLiteral("stylesheets/tokyonight.qss")},
+        {QStringLiteral("darkmonokai"), QCoreApplication::translate("UiStyle", "Dark Monokai"), QStringLiteral("stylesheets/DarkMonokai.qss")},
+        {QStringLiteral("darksolarized"), QCoreApplication::translate("UiStyle", "Dark Solarized"), QStringLiteral("stylesheets/DarkSolarized.qss")},
+        {QStringLiteral("classicdark"), QCoreApplication::translate("UiStyle", "Classic Dark"), QStringLiteral("stylesheets/jussi01-darktheme.qss")},
+        {QStringLiteral("custom"), QCoreApplication::translate("UiStyle", "Custom Stylesheet..."), QString()}
+    };
+    return themes;
+}
+
+QString UiStyle::currentTheme()
+{
+    UiStyleSettings s;
+    QString theme = s.value("Theme", QString()).toString();
+    if (theme.isEmpty()) {
+        if (s.value("UseCustomStyleSheet", false).toBool())
+            return QStringLiteral("custom");
+        return QStringLiteral("default");
+    }
+    return theme;
+}
+
+void UiStyle::setTheme(const QString& themeId)
+{
+    UiStyleSettings s;
+    s.setValue("Theme", themeId);
+    if (themeId == "custom") {
+        s.setValue("UseCustomStyleSheet", true);
+    }
+    else {
+        s.setValue("UseCustomStyleSheet", false);
+    }
+
+    if (GraphicalUi::uiStyle()) {
+        GraphicalUi::uiStyle()->reload();
+    }
+}
+
 void UiStyle::reload()
 {
     loadStyleSheet();
@@ -132,17 +177,43 @@ void UiStyle::loadStyleSheet()
     _formats.clear();
 
     UiStyleSettings s;
+    QString theme = currentTheme();
+
+    auto* app = qobject_cast<QApplication*>(QCoreApplication::instance());
+    if (app && QApplication::style()) {
+        QApplication::setPalette(QApplication::style()->standardPalette());
+    }
 
     QString styleSheet;
     styleSheet += loadStyleSheet("file:///" + Quassel::findDataFilePath("stylesheets/default.qss"));
     styleSheet += loadStyleSheet("file:///" + Quassel::configDirPath() + "settings.qss");
-    if (s.value("UseCustomStyleSheet", false).toBool()) {
+
+    QString themeSheetPath;
+    if (theme == "dark") {
+        themeSheetPath = Quassel::findDataFilePath("stylesheets/dark.qss");
+    }
+    else if (theme == "miami-cyberpunk") {
+        themeSheetPath = Quassel::findDataFilePath("stylesheets/miami-cyberpunk.qss");
+    }
+    else if (theme == "tokyonight") {
+        themeSheetPath = Quassel::findDataFilePath("stylesheets/tokyonight.qss");
+    }
+    else if (theme == "darkmonokai") {
+        themeSheetPath = Quassel::findDataFilePath("stylesheets/DarkMonokai.qss");
+    }
+    else if (theme == "darksolarized") {
+        themeSheetPath = Quassel::findDataFilePath("stylesheets/DarkSolarized.qss");
+    }
+    else if (theme == "classicdark") {
+        themeSheetPath = Quassel::findDataFilePath("stylesheets/jussi01-darktheme.qss");
+    }
+    else if (theme == "custom" || s.value("UseCustomStyleSheet", false).toBool()) {
         QString customSheetPath(s.value("CustomStyleSheetPath").toString());
         QString customSheet = loadStyleSheet("file:///" + customSheetPath, true);
         if (customSheet.isEmpty()) {
             // MIGRATION: changed default install path for data from /usr/share/apps to /usr/share
             if (customSheetPath.startsWith("/usr/share/apps/quassel")) {
-                customSheetPath.replace(QRegExp("^/usr/share/apps"), "/usr/share");
+                customSheetPath.replace(QRegularExpression(QStringLiteral("^/usr/share/apps")), "/usr/share");
                 customSheet = loadStyleSheet("file:///" + customSheetPath, true);
                 if (!customSheet.isEmpty()) {
                     s.setValue("CustomStyleSheetPath", customSheetPath);
@@ -152,20 +223,36 @@ void UiStyle::loadStyleSheet()
         }
         styleSheet += customSheet;
     }
+
+    if (!themeSheetPath.isEmpty() && theme != "custom") {
+        styleSheet += loadStyleSheet("file:///" + themeSheetPath, true);
+    }
+
     styleSheet += loadStyleSheet("file:///" + Quassel::optionValue("qss"), true);
 
     if (!styleSheet.isEmpty()) {
         QssParser parser;
         parser.processStyleSheet(styleSheet);
-        QApplication::setPalette(parser.palette());
 
         _uiStylePalette = parser.uiStylePalette();
         _formats = parser.formats();
         _listItemFormats = parser.listItemFormats();
 
         styleSheet = styleSheet.trimmed();
-        if (!styleSheet.isEmpty())
-            qApp->setStyleSheet(styleSheet);  // pass the remaining sections to the application
+        auto* app = qobject_cast<QApplication*>(QCoreApplication::instance());
+        if (app) {
+            QApplication::setPalette(parser.palette());
+            if (!styleSheet.isEmpty())
+                app->setStyleSheet(styleSheet);  // pass the remaining sections to the application
+            else
+                app->setStyleSheet(QString());
+        }
+    }
+    else {
+        auto* app = qobject_cast<QApplication*>(QCoreApplication::instance());
+        if (app) {
+            app->setStyleSheet(QString());
+        }
     }
 
     emit changed();
@@ -176,20 +263,20 @@ QString UiStyle::loadStyleSheet(const QString& styleSheet, bool shouldExist)
     QString ss = styleSheet;
     if (ss.startsWith("file:///")) {
         ss.remove(0, 8);
-        if (ss.isEmpty())
-            return QString();
+    }
+    if (ss.isEmpty())
+        return QString();
 
-        QFile file(ss);
-        if (file.open(QFile::ReadOnly)) {
-            QTextStream stream(&file);
-            ss = stream.readAll();
-            file.close();
-        }
-        else {
-            if (shouldExist)
-                qWarning() << "Could not open stylesheet file:" << file.fileName();
-            return QString();
-        }
+    QFile file(ss);
+    if (file.open(QFile::ReadOnly)) {
+        QTextStream stream(&file);
+        ss = stream.readAll();
+        file.close();
+    }
+    else {
+        if (shouldExist)
+            qWarning() << "Could not open stylesheet file:" << file.fileName();
+        return QString();
     }
     return ss;
 }
@@ -215,9 +302,10 @@ void UiStyle::updateSystemTimestampFormat()
     // Note that '\' must be escaped as '\\'
     // QRegExp does not support (?> ...), so it's replaced with standard matching, (...)
     // Helpful interactive website for debugging and explaining:  https://regex101.com/
-    const QRegExp regExpMatchAMPM(".*(\\b|_)(A|AP)(\\b|_).*", Qt::CaseInsensitive);
+    static const QRegularExpression regExpMatchAMPM(QStringLiteral(".*(\\b|_)(A|AP)(\\b|_).*"),
+                                                    QRegularExpression::CaseInsensitiveOption);
 
-    if (regExpMatchAMPM.exactMatch(QLocale().timeFormat(QLocale::ShortFormat))) {
+    if (regExpMatchAMPM.match(QLocale().timeFormat(QLocale::ShortFormat)).hasMatch()) {
         // AM/PM style used
         _systemTimestampFormatString = " h:mm:ss ap";
     }
@@ -602,6 +690,7 @@ UiStyle::FormatContainer UiStyle::toTextLayoutList(const FormatList& formatList,
 
 // This method expects a well-formatted string, there is no error checking!
 // Since we create those ourselves, we should be pretty safe that nobody does something crappy here.
+/* #lizard forgives -- legacy IRC formatting parser with high branch complexity */
 UiStyle::StyledString UiStyle::styleString(const QString& s_, FormatType baseFormat)
 {
     QString s = s_;
@@ -624,19 +713,21 @@ UiStyle::StyledString UiStyle::styleString(const QString& s_, FormatType baseFor
         pos = s.indexOf('%', pos);
         if (pos < 0)
             break;
+        if (pos + 1 >= s.length())
+            break;
         if (s[pos + 1] == '%') {  // escaped %, we just remove one and continue
             s.remove(pos, 1);
             pos++;
             continue;
         }
-        if (s[pos + 1] == 'D' && s[pos + 2] == 'c') {  // mIRC color code
-            if (s[pos + 3] == '-') {                   // color off
+        if (pos + 2 < s.length() && s[pos + 1] == 'D' && s[pos + 2] == 'c') {  // mIRC color code
+            if (pos + 3 < s.length() && s[pos + 3] == '-') {                   // color off
                 curfmt.type &= 0x003fffff;
                 curfmt.foreground = QColor{};
                 curfmt.background = QColor{};
                 length = 4;
             }
-            else {
+            else if (pos + 5 < s.length()) {
                 quint32 color = 10 * s[pos + 4].digitValue() + s[pos + 5].digitValue();
                 // Color values 0-15 are traditional mIRC colors, defined in the stylesheet and thus going through the format engine
                 // Larger color values are hardcoded and applied separately (cf. https://modern.ircdocs.horse/formatting.html#colors-16-98)
@@ -665,8 +756,12 @@ UiStyle::StyledString UiStyle::styleString(const QString& s_, FormatType baseFor
                 }
                 length = 6;
             }
+            else {
+                pos++;
+                continue;
+            }
         }
-        else if (s[pos + 1] == 'D' && s[pos + 2] == 'h') {  // Hex color
+        else if (pos + 10 < s.length() && s[pos + 1] == 'D' && s[pos + 2] == 'h') {  // Hex color
             QColor color{s.mid(pos + 4, 7)};
             if (s[pos + 3] == fgChar) {
                 curfmt.type &= 0xf0bfffff;  // mask out mIRC foreground color
@@ -723,7 +818,7 @@ QString UiStyle::mircToInternal(const QString& mirc_)
 {
     QString mirc;
     mirc.reserve(mirc_.size());
-    foreach (const QChar& c, mirc_) {
+    for (const QChar& c : mirc_) {
         if ((c < '\x20' || c == '\x7f') && c != '\x03' && c != '\x04') {
             switch (c.unicode()) {
             case '\x02':
@@ -808,7 +903,7 @@ QString UiStyle::mircToInternal(const QString& mirc_)
     // Hex colors, as specified in https://modern.ircdocs.horse/formatting.html#hex-color
     // %Dhf#rrggbb is foreground, %Dhb#rrggbb is background
     {
-        static const QRegExp rx{"[\\da-fA-F]{6}"};
+        static const QRegularExpression rx(QStringLiteral("[\\da-fA-F]{6}"));
         int pos = 0;
         while (true) {
             if (pos >= mirc.length())
@@ -819,10 +914,10 @@ QString UiStyle::mircToInternal(const QString& mirc_)
             int i = pos + 1;
             QString ins;
             auto num = mirc.mid(i, 6);
-            if (!num.isEmpty() && rx.exactMatch(num)) {
+            if (!num.isEmpty() && rx.match(num).hasMatch()) {
                 ins = "%Dhf#" + num.toLower();
                 i += 6;
-                if (i < mirc.length() && mirc[i] == ',' && !(num = mirc.mid(i + 1, 6)).isEmpty() && rx.exactMatch(num)) {
+                if (i < mirc.length() && mirc[i] == ',' && !(num = mirc.mid(i + 1, 6)).isEmpty() && rx.match(num).hasMatch()) {
                     ins += "%Dhb#" + num.toLower();
                     i += 7;
                 }
@@ -960,7 +1055,7 @@ void UiStyle::StyledMessage::style() const
         break;
     case Message::DayChange: {
         //: Day Change Message
-        t = tr("{Day changed to %1}").arg(timestamp().date().toString(Qt::DefaultLocaleLongDate));
+        t = tr("{Day changed to %1}").arg(QLocale().toString(timestamp().toLocalTime().date(), QLocale::LongFormat));
     } break;
     case Message::Topic:
         t = QString("%1").arg(txt);
@@ -1121,12 +1216,13 @@ quint8 UiStyle::StyledMessage::senderHash() const
 
     if (!nick.isEmpty()) {
         int chopCount = 0;
-        while (chopCount < nick.size() && nick.at(nick.count() - 1 - chopCount) == '_')
+        while (chopCount < nick.size() && nick.at(nick.size() - 1 - chopCount) == '_')
             chopCount++;
         if (chopCount < nick.size())
             nick.chop(chopCount);
     }
-    quint16 hash = qChecksum(nick.toLatin1().data(), nick.toLatin1().size());
+    const QByteArray nickLatin1 = nick.toLatin1();
+    quint16 hash = qChecksum(QByteArrayView{nickLatin1});
     return (_senderHash = (hash & 0xf) + 1);
 }
 

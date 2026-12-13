@@ -1,5 +1,5 @@
 /***************************************************************************
- *   Copyright (C) 2005-2022 by the Quassel Project                        *
+ *   Copyright (C) 2005-2026 by the Quassel Project                        *
  *   devel@quassel-irc.org                                                 *
  *                                                                         *
  *   This program is free software; you can redistribute it and/or modify  *
@@ -66,6 +66,8 @@ public:
     void storeAccountData(AccountId id, const QVariantMap& data);
     QVariantMap retrieveAccountData(AccountId) const;
     void removeAccount(AccountId);
+
+    bool checkAndMigrateFlatpakConfig(const QString& flatpakConfigPath = QString());
 
     void setJumpKeyMap(const QHash<int, BufferId>& keyMap);
     QHash<int, BufferId> jumpKeyMap() const;

@@ -6,6 +6,8 @@ target_sources(${TARGET} PRIVATE
 
 target_link_libraries(${TARGET}
     PUBLIC
-        Qt5::Core
+        ${QUASSEL_QT_CORE_TARGET}
+        ${QUASSEL_QT_GUI_TARGET}
+        ${QUASSEL_QT_WIDGETS_TARGET}
         Quassel::Test::Global
 )

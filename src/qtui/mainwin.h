@@ -1,5 +1,5 @@
 /***************************************************************************
- *   Copyright (C) 2005-2022 by the Quassel Project                        *
+ *   Copyright (C) 2005-2026 by the Quassel Project                        *
  *   devel@quassel-irc.org                                                 *
  *                                                                         *
  *   This program is free software; you can redistribute it and/or modify  *
@@ -20,10 +20,11 @@
 
 #pragma once
 
+#include <QPointer>
 #include <QUuid>
 
-#ifdef HAVE_KF5
-#    include <KXmlGui/KMainWindow>
+#ifdef HAVE_KF6
+#    include <KMainWindow>
 #else
 #    include <QMainWindow>
 #endif
@@ -47,6 +48,7 @@ class MsgProcessorStatusWidget;
 class NickListWidget;
 class SystemTray;
 class TopicWidget;
+class StandaloneBufferWindow;
 
 class QLabel;
 class QMenu;
@@ -56,7 +58,7 @@ class QToolBar;
 class KHelpMenu;
 
 //!\brief The main window of Quassel's QtUi.
-class MainWin
+class QTUI_EXPORT MainWin
 #ifdef HAVE_KDE
     : public KMainWindow
 {
@@ -92,6 +94,10 @@ public:
 public slots:
     void showStatusBarMessage(const QString& message);
     void hideCurrentBuffer();
+    void popOutBuffer(const BufferId& bufferId);
+    void popOutCurrentBuffer();
+    bool hasStandaloneWindow(const BufferId& bufferId) const;
+    StandaloneBufferWindow* standaloneWindow(const BufferId& bufferId) const;
     void nextBufferView();      //!< Activate the next bufferview
     void previousBufferView();  //!< Activate the previous bufferview
     void nextBuffer();
@@ -135,6 +141,9 @@ private slots:
     void showCoreInfoDlg();
     void showAwayLog();
     void showSettingsDlg();
+    void showSettingsPage(const QString& category = QString(), const QString& title = QString());
+    void showAdminUsersDlg();
+    void updateAdminMenuState();
     void showNotificationsDlg();
     void showIgnoreList(QString newRule = QString());
     void showShortcutsDlg();
@@ -153,6 +162,7 @@ private slots:
     void onConfigureNetworksTriggered();
     void onConfigureViewsTriggered();
     void onLockLayoutToggled(bool lock);
+    void updateThemeMenu();
 
     /**
      * Apply the active color to the input widget selected or typed text
@@ -217,7 +227,7 @@ private slots:
 
     void clientNetworkCreated(NetworkId);
     void clientNetworkRemoved(NetworkId);
-    void clientNetworkUpdated();
+    void clientNetworkUpdated(const Network* net = nullptr);
     void connectOrDisconnectFromNet();
 
     void saveMenuBarStatus(bool enabled);
@@ -275,6 +285,7 @@ private:
     QAction* _fullScreenAction{nullptr};
     QMenu *_fileMenu, *_networksMenu, *_viewMenu, *_bufferViewsMenu, *_settingsMenu, *_helpMenu, *_helpDebugMenu;
     QMenu* _toolbarMenu;
+    QMenu* _themeMenu{nullptr};
     QToolBar *_mainToolBar, *_chatViewToolBar, *_nickToolBar;
 
     QWidget* _awayLog{nullptr};
@@ -289,6 +300,7 @@ private:
     BufferHotListFilter* _bufferHotList;
     QHash<int, BufferId> _jumpKeyMap;
     int _activeBufferViewIndex{-1};
+    QHash<BufferId, QPointer<StandaloneBufferWindow>> _openStandaloneWindows;
 
     bool _aboutToQuit{false};  // closeEvent can occur multiple times on OSX
 

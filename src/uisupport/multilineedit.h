@@ -1,5 +1,5 @@
 /***************************************************************************
- *   Copyright (C) 2005-2022 by the Quassel Project                        *
+ *   Copyright (C) 2005-2026 by the Quassel Project                        *
  *   devel@quassel-irc.org                                                 *
  *                                                                         *
  *   This program is free software; you can redistribute it and/or modify  *
@@ -25,8 +25,8 @@
 #include <QHash>
 #include <QKeyEvent>
 
-#if defined HAVE_KF5
-#    include <KTextWidgets/KTextEdit>
+#if defined HAVE_KF6
+#    include <KTextEdit>
 #    define MultiLineEditParent KTextEdit
 #else
 #    include <QTextEdit>
@@ -60,6 +60,12 @@ public:
     inline QString text() const { return toPlainText(); }
     inline QString html() const { return toHtml(); }
     inline int cursorPosition() const { return textCursor().position(); }
+    inline void setCursorPosition(int pos)
+    {
+        QTextCursor cursor = textCursor();
+        cursor.setPosition(pos);
+        setTextCursor(cursor);
+    }
     inline void insert(const QString& newText) { insertPlainText(newText); }
     inline void backspace() { keyPressEvent(new QKeyEvent(QEvent::KeyPress, Qt::Key_Backspace, Qt::NoModifier)); }
     inline bool hasSelectedText() const { return textCursor().hasSelection(); }

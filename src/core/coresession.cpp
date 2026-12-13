@@ -1,5 +1,5 @@
 /***************************************************************************
- *   Copyright (C) 2005-2022 by the Quassel Project                        *
+ *   Copyright (C) 2005-2026 by the Quassel Project                        *
  *   devel@quassel-irc.org                                                 *
  *                                                                         *
  *   This program is free software; you can redistribute it and/or modify  *
@@ -22,7 +22,10 @@
 
 #include <utility>
 
+#include <QRegularExpression>
+
 #include "core.h"
+#include "coreadminmanager.h"
 #include "corebacklogmanager.h"
 #include "corebuffersyncer.h"
 #include "corebufferviewmanager.h"
@@ -32,6 +35,7 @@
 #include "coreignorelistmanager.h"
 #include "coreinfo.h"
 #include "coreirclisthelper.h"
+#include "coremcptokenmanager.h"
 #include "corenetwork.h"
 #include "corenetworkconfig.h"
 #include "coresessioneventprocessor.h"
@@ -72,6 +76,8 @@ CoreSession::CoreSession(UserId uid, bool restoreState, bool strictIdentEnabled,
     , _networkConfig(new CoreNetworkConfig("GlobalNetworkConfig", this))
     , _coreInfo(new CoreInfo(this))
     , _transferManager(new CoreTransferManager(this))
+    , _mcpTokenManager(new CoreMcpTokenManager(_user, this))
+    , _adminManager(new CoreAdminManager(this))
     , _eventManager(new CoreEventManager(this))
     , _eventStringifier(new EventStringifier(this))
     , _sessionEventProcessor(new CoreSessionEventProcessor(this))
@@ -144,6 +150,8 @@ CoreSession::CoreSession(UserId uid, bool restoreState, bool strictIdentEnabled,
     // Listen to network removed events
     connect(this, &CoreSession::networkRemoved, &_highlightRuleManager, &HighlightRuleManager::networkRemoved);
     p->synchronize(transferManager());
+    p->synchronize(_mcpTokenManager);
+    p->synchronize(_adminManager);
     // Restore session state
     if (restoreState)
         restoreSessionState();
@@ -300,9 +308,121 @@ void CoreSession::setBufferCipher(NetworkId id, const QString& bufferName, const
     Core::setBufferCipher(user(), id, bufferName, cipher);
 }
 
+static bool checkAgentSlashCommand(const QString& trimmedMsg, const AgentPolicy& policy,
+                                    const QString& netName, QString* denialReason)
+{
+    const QString cmd = trimmedMsg.section(' ', 0, 0).toLower();
+    const QString rest = trimmedMsg.section(' ', 1).trimmed();
+
+    if (cmd == "/query" || cmd == "/msg") {
+        if (!policy.allowPrivateMessages) {
+            if (denialReason) {
+                *denialReason = QObject::tr("Action denied: Agent account is not permitted to send private messages.");
+            }
+            return false;
+        }
+    }
+    else if (cmd == "/join" || cmd == "/part") {
+        const QString targetChan = rest.section(' ', 0, 0);
+        if (!policy.isChannelAllowed(netName, targetChan)) {
+            if (denialReason) {
+                *denialReason = QObject::tr("Action denied: Channel %1 is not in the agent's allowed channels list.").arg(targetChan);
+            }
+            return false;
+        }
+    }
+    else if (cmd == "/topic" || cmd == "/mode" || cmd == "/kick" || cmd == "/ban") {
+        if (!policy.allowChannelAdmin) {
+            if (denialReason) {
+                *denialReason = QObject::tr("Action denied: Agent account is not permitted to execute channel administration commands (%1).").arg(cmd);
+            }
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool checkAgentBufferTarget(const BufferInfo& bufinfo, const AgentPolicy& policy,
+                                   const QString& netName, QString* denialReason)
+{
+    if (bufinfo.type() == BufferInfo::QueryBuffer) {
+        if (!policy.allowPrivateMessages) {
+            if (denialReason) {
+                *denialReason = QObject::tr("Action denied: Agent account is not permitted to send private messages.");
+            }
+            return false;
+        }
+    }
+    else if (bufinfo.type() == BufferInfo::ChannelBuffer) {
+        if (!policy.isChannelAllowed(netName, bufinfo.bufferName())) {
+            if (denialReason) {
+                *denialReason = QObject::tr("Action denied: Channel %1 is not in the agent's allowed channels list.").arg(bufinfo.bufferName());
+            }
+            return false;
+        }
+    }
+    return true;
+}
+
+bool CoreSession::checkAgentPolicyForInput(const BufferInfo& bufinfo, const QString& msg, QString* denialReason)
+{
+    if (Core::accountType(user()) != AccountType::Agent) {
+        return true;
+    }
+
+    const AgentPolicy policy = Core::agentPolicy(user());
+    CoreNetwork* net = network(bufinfo.networkId());
+    const QString netName = net ? net->networkName() : QString();
+
+    if (policy.readOnly) {
+        if (denialReason) {
+            *denialReason = tr("Action denied: Agent account is configured as read-only.");
+        }
+        return false;
+    }
+
+    const QString trimmedMsg = msg.trimmed();
+    if (trimmedMsg.startsWith('/')) {
+        if (!checkAgentSlashCommand(trimmedMsg, policy, netName, denialReason)) {
+            return false;
+        }
+    }
+    else {
+        if (!checkAgentBufferTarget(bufinfo, policy, netName, denialReason)) {
+            return false;
+        }
+    }
+
+    if (policy.maxMessagesPerMinute > 0) {
+        const qint64 now = QDateTime::currentMSecsSinceEpoch();
+        while (!_agentMsgTimestampsMs.isEmpty() && (now - _agentMsgTimestampsMs.head()) > 60000) {
+            _agentMsgTimestampsMs.dequeue();
+        }
+
+        if (_agentMsgTimestampsMs.size() >= policy.maxMessagesPerMinute) {
+            if (denialReason) {
+                *denialReason = tr("Action denied: Outbound message rate limit (%1 msgs/min) exceeded.").arg(policy.maxMessagesPerMinute);
+            }
+            return false;
+        }
+
+        _agentMsgTimestampsMs.enqueue(now);
+    }
+
+    return true;
+}
+
 // FIXME switch to BufferId
 void CoreSession::msgFromClient(BufferInfo bufinfo, QString msg)
 {
+    QString denialReason;
+    if (!checkAgentPolicyForInput(bufinfo, msg, &denialReason)) {
+        CoreNetwork* net = network(bufinfo.networkId());
+        QString netName = net ? net->networkName() : QString();
+        emit displayStatusMsg(netName, denialReason);
+        return;
+    }
+
     CoreNetwork* net = network(bufinfo.networkId());
     if (net) {
         net->userInput(bufinfo, msg);
@@ -540,6 +660,10 @@ Protocol::SessionState CoreSession::sessionState() const
 /*** Identity Handling ***/
 void CoreSession::createIdentity(const Identity& identity, const QVariantMap& additional)
 {
+    if (Core::accountType(user()) == AccountType::Agent && !Core::agentPolicy(user()).allowNetworkModification) {
+        qWarning() << "Agent not permitted to create identity:" << user();
+        return;
+    }
     CoreIdentity coreIdentity(identity);
     if (additional.contains("KeyPem"))
         coreIdentity.setSslKey(additional["KeyPem"].toByteArray());
@@ -585,6 +709,10 @@ void CoreSession::updateIdentityBySender()
 
 void CoreSession::removeIdentity(IdentityId id)
 {
+    if (Core::accountType(user()) == AccountType::Agent && !Core::agentPolicy(user()).allowNetworkModification) {
+        qWarning() << "Agent not permitted to remove identity:" << user();
+        return;
+    }
     CoreIdentity* identity = _identities.take(id);
     if (identity) {
         emit identityRemoved(id);
@@ -597,6 +725,10 @@ void CoreSession::removeIdentity(IdentityId id)
 
 void CoreSession::createNetwork(const NetworkInfo& info_, const QStringList& persistentChans)
 {
+    if (Core::accountType(user()) == AccountType::Agent && !Core::agentPolicy(user()).allowNetworkModification) {
+        qWarning() << "Agent not permitted to create network:" << user();
+        return;
+    }
     NetworkInfo info = info_;
     int id;
 
@@ -612,16 +744,17 @@ void CoreSession::createNetwork(const NetworkInfo& info_, const QStringList& per
     id = info.networkId.toInt();
     if (!_networks.contains(id)) {
         // create persistent chans
-        QRegExp rx(R"(\s*(\S+)(?:\s*(\S+))?\s*)");
+        static const QRegularExpression rx(QStringLiteral(R"(\s*(\S+)(?:\s*(\S+))?\s*)"));
         for (const QString& channel : persistentChans) {
-            if (!rx.exactMatch(channel)) {
+            const QRegularExpressionMatch match = rx.match(channel);
+            if (!match.hasMatch()) {
                 qWarning() << QString("Invalid persistent channel declaration: %1").arg(channel);
                 continue;
             }
-            Core::bufferInfo(user(), info.networkId, BufferInfo::ChannelBuffer, rx.cap(1), true);
-            Core::setChannelPersistent(user(), info.networkId, rx.cap(1), true);
-            if (!rx.cap(2).isEmpty())
-                Core::setPersistentChannelKey(user(), info.networkId, rx.cap(1), rx.cap(2));
+            Core::bufferInfo(user(), info.networkId, BufferInfo::ChannelBuffer, match.captured(1), true);
+            Core::setChannelPersistent(user(), info.networkId, match.captured(1), true);
+            if (!match.captured(2).isEmpty())
+                Core::setPersistentChannelKey(user(), info.networkId, match.captured(1), match.captured(2));
         }
 
         CoreNetwork* net = new CoreNetwork(id, this);
@@ -643,6 +776,10 @@ void CoreSession::createNetwork(const NetworkInfo& info_, const QStringList& per
 
 void CoreSession::removeNetwork(NetworkId id)
 {
+    if (Core::accountType(user()) == AccountType::Agent && !Core::agentPolicy(user()).allowNetworkModification) {
+        qWarning() << "Agent not permitted to remove network:" << user();
+        return;
+    }
     // Make sure the network is disconnected!
     CoreNetwork* net = network(id);
     if (!net)
