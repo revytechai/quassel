@@ -214,7 +214,8 @@ UserId SqliteStorage::addUser(const QString& user, const QString& password, cons
         return {};
 
     UserId uid;
-    if (!db.transaction()) {
+    const auto deadline = nativeLoginDeadline();
+    if (deadline.hasExpired() || !db.transaction()) {
         unlock();
         return {};
     }
@@ -230,7 +231,7 @@ UserId SqliteStorage::addUser(const QString& user, const QString& password, cons
         query.bindValue(":authenticator", authenticator);
         if (safeExec(query)) {
             const UserId insertedUser = query.lastInsertId().toInt();
-            if (db.commit())
+            if (!deadline.hasExpired() && db.commit())
                 uid = insertedUser;
             else
                 db.rollback();
@@ -313,13 +314,15 @@ UserId SqliteStorage::validateUser(const QString& user, const QString& password)
     QString hashedPassword;
     Storage::HashVersion hashVersion = Storage::HashVersion::Latest;
 
+    const auto db = logDb();
+    if (!lockForAuthentication(false))
+        return {};
+
     {
-        QSqlQuery query(logDb());
+        QSqlQuery query(db);
         query.prepare(queryString("select_authuser"));
         query.bindValue(":username", user);
 
-        if (!lockForAuthentication(false))
-            return {};
         safeExec(query);
 
         if (query.first()) {
@@ -341,13 +344,15 @@ UserId SqliteStorage::getUserId(const QString& username)
 {
     UserId userId;
 
+    const auto db = logDb();
+    if (!lockForAuthentication(false))
+        return {};
+
     {
-        QSqlQuery query(logDb());
+        QSqlQuery query(db);
         query.prepare(queryString("select_userid"));
         query.bindValue(":username", username);
 
-        if (!lockForAuthentication(false))
-            return {};
         safeExec(query);
 
         if (query.first()) {
@@ -363,13 +368,15 @@ QString SqliteStorage::getUserAuthenticator(const UserId userid)
 {
     QString authenticator = QString("");
 
+    const auto db = logDb();
+    if (!lockForAuthentication(false))
+        return {};
+
     {
-        QSqlQuery query(logDb());
+        QSqlQuery query(db);
         query.prepare(queryString("select_authenticator"));
         query.bindValue(":userid", userid.toInt());
 
-        if (!lockForAuthentication(false))
-            return {};
         safeExec(query);
 
         if (query.first()) {
@@ -2387,8 +2394,8 @@ bool SqliteStorage::safeExec(QSqlQuery& query, int retryCount)
     // SQLITE_BUSY         5   /* The database file is locked */
     // SQLITE_LOCKED       6   /* A table in the database is locked */
     if (nativeErrorCode == QLatin1String{"5"} || nativeErrorCode == QLatin1String{"6"}) {
-        // Login connections already use the driver's busy timeout. Do
-        // not restart that wait on the deadline-sensitive worker path.
+        // A native login can fail temporarily on external SQLite contention.
+        // Only ordinary storage work retains the legacy retry behavior.
         if (deadline.isForever() && retryCount < _maxRetryCount)
             return safeExec(query, retryCount + 1);
     }

@@ -125,7 +125,9 @@ QSqlDatabase AbstractSqlStorage::addConnectionToPool(QThread* currentThread)
                                  "keepalives_interval=2;keepalives_count=2;tcp_user_timeout=6000");
         }
         else if (db.driverName() == "QSQLITE") {
-            db.setConnectOptions("QSQLITE_BUSY_TIMEOUT=3000");
+            // The application lock carries the login deadline. A second,
+            // independent driver wait could outlive the remaining budget.
+            db.setConnectOptions("QSQLITE_BUSY_TIMEOUT=0");
         }
     }
 
