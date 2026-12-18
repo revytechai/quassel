@@ -629,9 +629,8 @@ void McpServer::reapIdleConnections()
     for (auto it = _clients.begin(); it != _clients.end(); ++it) {
         ClientConnection& conn = it.value();
         if (!conn.responded) {
-            const bool headerTimedOut = !conn.headersParsed && conn.connectedAt.elapsed() >= _requestTimeoutMs;
-            const bool bodyTimedOut = conn.headersParsed && conn.lastActivity.elapsed() >= _requestTimeoutMs;
-            if (headerTimedOut || bodyTimedOut) {
+            const auto& idleClock = conn.headersParsed ? conn.lastActivity : conn.connectedAt;
+            if (idleClock.hasExpired(_requestTimeoutMs) || requestDeadlineExpired(conn)) {
                 conn.responded = true;
                 conn.lastActivity.restart();
                 timedOut.append(it.key());
@@ -766,6 +765,15 @@ bool McpServer::parseHttpHeaders(ClientConnection& conn, const QByteArray& heade
     return true;
 }
 
+bool McpServer::requestDeadlineExpired(const ClientConnection& conn) const
+{
+    // Apply the full request deadline independently of the periodic idle
+    // check. A ready-read callback may deliver data already in the socket
+    // before the idle check gets its turn on the event loop.
+    constexpr qint64 maxRequestIntervals = 4;
+    return _requestTimeoutMs > 0 && conn.connectedAt.hasExpired(maxRequestIntervals * _requestTimeoutMs);
+}
+
 void McpServer::onReadyRead()
 {
     auto* socket = qobject_cast<QTcpSocket*>(sender());
@@ -779,6 +787,14 @@ void McpServer::onReadyRead()
 
     ClientConnection& conn = it.value();
     if (conn.responded) {
+        return;
+    }
+
+    if (requestDeadlineExpired(conn)) {
+        conn.responded = true;
+        conn.lastActivity.restart();
+        respond(conn, 408, "Request Timeout", "application/json",
+                "{\"error\":\"Request Timeout: Client did not complete request in time.\"}");
         return;
     }
 

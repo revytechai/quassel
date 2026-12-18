@@ -243,6 +243,11 @@ TEST_F(PostgreSqlStorageTest, setupInitAndValidateUser)
         ASSERT_TRUE(userId.isValid());
         EXPECT_EQ(userId, Core::validateUser(userName, password));
 
+        auto login = core.beginNativeLogin(QHostAddress::LocalHost, userName, password, QDeadlineTimer(5000));
+        ASSERT_TRUE(login.isValid());
+        login.waitForFinished();
+        EXPECT_EQ(userId, login.result());
+
         Core::setUserSetting(userId, "integration/test-setting", QStringLiteral("stored-value"));
         EXPECT_EQ(QStringLiteral("stored-value"),
                   Core::getUserSetting(userId, "integration/test-setting").toString());

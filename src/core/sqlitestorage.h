@@ -51,6 +51,7 @@ public:
     /* User handling */
     UserId addUser(const QString& user, const QString& password, const QString& authenticator = "Database") override;
     bool updateUser(UserId user, const QString& password) override;
+    void upgradePasswordHash(UserId user, const QString& oldHash, HashVersion oldVersion, const QString& newHash) override;
     void renameUser(UserId user, const QString& newName) override;
     UserId validateUser(const QString& user, const QString& password) override;
     UserId getUserId(const QString& username) override;
@@ -166,6 +167,7 @@ private:
     template<typename Value, typename Decode>
     QHash<QString, Value> readNetworkBufferSettings(UserId user, NetworkId networkId, const QString& queryName, Decode decode);
 
+    bool lockForAuthentication(bool write);
     inline void lockForRead() { _dbLock.lockForRead(); }
     inline void lockForWrite() { _dbLock.lockForWrite(); }
     inline void unlock() { _dbLock.unlock(); }

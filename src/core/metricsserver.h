@@ -58,9 +58,10 @@ public:
 
 private slots:
     void incomingConnection();
-    void respond();
-
 private:
+    void respond(QTcpSocket* socket);
+
+    int _activeConnections{0};
     QTcpServer _server, _v6server;
 
     QHash<UserId, uint64_t> _loginAttempts{};

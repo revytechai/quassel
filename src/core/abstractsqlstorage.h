@@ -23,6 +23,7 @@
 #include <memory>
 #include <vector>
 
+#include <QDeadlineTimer>
 #include <QHash>
 #include <QMutex>
 #include <QSqlDatabase>
@@ -80,6 +81,9 @@ public:
               queryFilename(std::move(queryFilename)) {}
     };
 
+    // Set only on Core's dedicated native authentication pool threads.
+    static void setNativeLoginDeadline(QDeadlineTimer deadline);
+
 public slots:
     State init(const QVariantMap& settings = QVariantMap(),
                const QProcessEnvironment& environment = {},
@@ -92,6 +96,7 @@ protected:
     inline void sync() override{};
 
     QSqlDatabase logDb();
+    static QDeadlineTimer nativeLoginDeadline();
 
     /**
      * Fetch an SQL query string by name and optional schema version

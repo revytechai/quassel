@@ -40,6 +40,7 @@
 
 class CoreIdentity;
 class CoreUserInputHandler;
+struct AgentPolicy;
 class CoreIgnoreListManager;
 class Event;
 
@@ -204,6 +205,7 @@ public slots:
 
     void requestConnect() const override;
     void requestDisconnect() const override;
+    bool tryRequestDisconnect();
     void requestSetNetworkInfo(const NetworkInfo& info) override;
 
     void setUseAutoReconnect(bool) override;
@@ -498,6 +500,8 @@ private slots:
      */
     void fillBucketAndProcessQueue();
 
+    void sendOrQueueIrcLine(const QByteArray& line, bool prepend, bool fromAgent);
+    bool agentPolicyAllowsLine(const AgentPolicy& policy, const QByteArray& line) const;
     void writeToSocket(const QByteArray& data);
 
 private:
@@ -605,7 +609,12 @@ private:
     quint32 _messageDelay;        /// Token refill speed in ms
     quint32 _burstSize;           /// Size of the token bucket
     quint32 _tokenBucket;         /// The virtual bucket that holds the tokens
-    QList<QByteArray> _msgQueue;  /// Queue of messages waiting to be sent
+    struct QueuedIrcLine
+    {
+        QByteArray line;
+        bool fromAgent;
+    };
+    QList<QueuedIrcLine> _msgQueue;
     bool _skipMessageRates;       /// If true, skip all message rate limits
 
     QString _requestedUserModes;  // 2 strings separated by a '-' character. first part are requested modes to add, the second to remove

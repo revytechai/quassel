@@ -60,6 +60,7 @@ jobs:
         fi
         apt-get install -y --no-install-recommends \
           "$svg_plugin_package" \
+          libargon2-dev \
           qt6-5compat-dev \
           qt6-webengine-dev
 
@@ -107,6 +108,7 @@ jobs:
           cmake \
           gettext \
           git \
+          libargon2-dev \
           libboost-dev \
           libgtest-dev \
           libssl-dev \
@@ -178,6 +180,7 @@ jobs:
           cmake \
           gettext \
           git \
+          libargon2-dev \
           libboost-dev \
           libgtest-dev \
           libqt6sql6-psql \
@@ -235,6 +238,7 @@ jobs:
       run: |
         pacman -Syu --noconfirm
         pacman -S --noconfirm --needed \
+          argon2 \
           boost \
           ccache \
           cmake \
@@ -308,7 +312,7 @@ jobs:
       # If Homebrew begins failing in the future due to out-of-date versions,
       # it can be re-enabled here as follows...
       # run: brew update && [below command]
-      run: brew install boost ccache qt qtwebengine
+      run: brew install argon2 boost ccache qt qtwebengine
 
     - name: Setup ccache
       uses: hendrikmuhs/ccache-action@v1.2
@@ -323,7 +327,7 @@ jobs:
                           -DWANT_CORE=ON \
                           -DWANT_QTCLIENT=ON \
                           -DWANT_MONO=ON \
-                          -DCMAKE_PREFIX_PATH="$(brew --prefix qt);$(brew --prefix qtwebengine)" \
+                          -DCMAKE_PREFIX_PATH="$(brew --prefix qt);$(brew --prefix qtwebengine);$(brew --prefix argon2)" \
                           -DCMAKE_INSTALL_PREFIX=$GITHUB_WORKSPACE/bundles \
                           -DCMAKE_BUILD_TYPE=Release \
                           -DBUILD_TESTING=ON \

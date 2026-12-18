@@ -48,6 +48,20 @@ AbstractSqlStorage::~AbstractSqlStorage()
         QSqlDatabase::removeDatabase(name);
 }
 
+namespace {
+thread_local QDeadlineTimer loginDeadline = QDeadlineTimer::Forever;
+}
+
+void AbstractSqlStorage::setNativeLoginDeadline(QDeadlineTimer deadline)
+{
+    loginDeadline = deadline;
+}
+
+QDeadlineTimer AbstractSqlStorage::nativeLoginDeadline()
+{
+    return loginDeadline;
+}
+
 QSqlDatabase AbstractSqlStorage::logDb()
 {
     QThread* currentThread = QThread::currentThread();
@@ -101,6 +115,20 @@ QSqlDatabase AbstractSqlStorage::addConnectionToPool(QThread* currentThread)
     if (!userName().isEmpty()) {
         db.setUserName(userName());
         db.setPassword(password());
+    }
+
+    if (!loginDeadline.isForever()) {
+        if (db.driverName() == "QPSQL") {
+            // Bound connects, server-side queries, and unresponsive TCP
+            // peers on the dedicated login connections.
+            db.setConnectOptions("connect_timeout=5;options='-c statement_timeout=4000';keepalives_idle=5;"
+                                 "keepalives_interval=2;keepalives_count=2;tcp_user_timeout=6000");
+        }
+        else if (db.driverName() == "QSQLITE") {
+            // The application lock carries the login deadline. A second,
+            // independent driver wait could outlive the remaining budget.
+            db.setConnectOptions("QSQLITE_BUSY_TIMEOUT=0");
+        }
     }
 
     dbConnect(db);

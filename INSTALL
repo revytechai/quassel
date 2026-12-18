@@ -36,7 +36,10 @@ Other compilers may work, but are not officially supported.
 As Quassel is a Qt application, you need the Qt SDK supported by the branch you
 are building. Furthermore, the Boost header-only libraries (at least version
 1.70) and CMake 3.20 or later are required. CMake will tell you about any
-missing dependencies when configuring the project.
+missing dependencies when configuring the project. Builds that include the
+core also require the reference Argon2 library and headers (for example,
+libargon2-dev on Debian and Ubuntu, or argon2 on macOS with Homebrew).
+Existing database users' password hashes are upgraded on successful login.
 
 Creating a source release
 -------------------------

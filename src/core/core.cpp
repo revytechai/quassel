@@ -23,8 +23,10 @@
 #include <algorithm>
 
 #include <QCoreApplication>
+#include <QPromise>
 #include <QRandomGenerator>
 
+#include "abstractsqlstorage.h"
 #include "coreauthhandler.h"
 #include "coresession.h"
 #include "coresettings.h"
@@ -83,11 +85,17 @@ Core::Core()
     _server.setParent(this);
     _v6server.setParent(this);
     _storageSyncTimer.setParent(this);
+    _nativeLoginPool.setMaxThreadCount(2);
+    _nativeLoginPool.setExpiryTimeout(-1);
+    _externalLoginPool.setMaxThreadCount(2);
+    _externalLoginPool.setExpiryTimeout(-1);
 }
 
 Core::~Core()
 {
     qDeleteAll(_connectingClients);
+    _nativeLoginPool.waitForDone();
+    _externalLoginPool.waitForDone();
     qDeleteAll(_sessions);
     syncStorage();
 }
@@ -823,6 +831,62 @@ void Core::incomingConnection()
             stopListening(tr("Closing server for basic setup."));
         }
     }
+}
+
+QFuture<UserId> Core::beginNativeLogin(const QHostAddress& address, const QString& userName, const QString& password,
+                                     QDeadlineTimer deadline)
+{
+    constexpr qint64 windowMs = 60'000;
+    constexpr int maxAttemptsPerAddress = 12;
+    constexpr int maxTotalAttempts = 120;
+
+    bool isIpv4 = false;
+    const auto ipv4 = address.toIPv4Address(&isIpv4);
+    const QHostAddress source = isIpv4 ? QHostAddress(ipv4) : address;
+    if (!_nativeLoginClock.isValid())
+        _nativeLoginClock.start();
+    const auto now = _nativeLoginClock.elapsed();
+    while (!_nativeLoginAttempts.isEmpty() && now - _nativeLoginAttempts.head().first >= windowMs) {
+        const auto oldestAddress = _nativeLoginAttempts.dequeue().second;
+        auto count = _nativeLoginAttemptsByAddress.find(oldestAddress);
+        if (--count.value() == 0)
+            _nativeLoginAttemptsByAddress.erase(count);
+    }
+    if (_nativeLoginAttempts.size() >= maxTotalAttempts || _nativeLoginAttemptsByAddress.value(source) >= maxAttemptsPerAddress)
+        return {};
+
+    // Neither pool queues work. An external provider can occupy only its
+    // own pool, leaving the database login path available.
+    auto promise = std::make_shared<QPromise<UserId>>();
+    promise->start();
+    auto future = promise->future();
+    const auto finish = [promise, deadline](UserId uid) {
+        promise->addResult(deadline.hasExpired() ? UserId{} : uid);
+        promise->finish();
+    };
+    if (!_nativeLoginPool.tryStart([this, userName, password, deadline, finish] {
+            AbstractSqlStorage::setNativeLoginDeadline(deadline);
+            const auto databaseUser = deadline.hasExpired() ? UserId{} : _storage->getUserId(userName);
+            UserId uid;
+            if (!deadline.hasExpired() && databaseUser.isValid()
+                && _storage->getUserAuthenticator(databaseUser) == "Database" && !deadline.hasExpired()) {
+                uid = _storage->validateUser(userName, password);
+            }
+            if (!uid.isValid() && !deadline.hasExpired() && _authenticator->backendId() != "Database"
+                && _externalLoginPool.tryStart([this, userName, password, deadline, finish] {
+                       AbstractSqlStorage::setNativeLoginDeadline(deadline);
+                       finish(_authenticator->validateUser(userName, password, deadline));
+                   })) {
+                return;
+            }
+            finish(uid);
+        })) {
+        return {};
+    }
+
+    _nativeLoginAttempts.enqueue({now, source});
+    ++_nativeLoginAttemptsByAddress[source];
+    return future;
 }
 
 // Potentially called during the initialization phase (before handing the connection off to the session)

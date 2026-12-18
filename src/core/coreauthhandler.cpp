@@ -20,6 +20,9 @@
 
 #include "coreauthhandler.h"
 
+#include <QDeadlineTimer>
+#include <QFutureWatcher>
+
 #include <QtEndian>
 
 #include <QSslSocket>
@@ -303,29 +306,46 @@ void CoreAuthHandler::handle(const Protocol::Login& msg)
         return;
     }
 
-    // First attempt local auth using the real username and password.
-    // If that fails, move onto the auth provider.
+    if (_loginPending)
+        return;
 
-    // Check to see if the user has the "Database" authenticator configured.
-    UserId uid = 0;
-    if (Core::getUserAuthenticator(msg.user) == "Database") {
-        uid = Core::validateUser(msg.user, msg.password);
+    constexpr int loginDeadlineMs = 15'000;
+    const QDeadlineTimer deadline(loginDeadlineMs);
+    auto future = Core::instance()->beginNativeLogin(hostAddress(), msg.user, msg.password, deadline);
+    if (!future.isValid()) {
+        _peer->dispatch(Protocol::LoginFailed(tr("Login is temporarily busy or rate limited. Try again later.")));
+        return;
     }
 
-    // If they did not, *or* if the database login fails, try to use a different authenticator.
-    // TODO: this logic should likely be moved into Core::authenticateUser in the future.
-    // Right now a core can only have one authenticator configured; this might be something
-    // to change in the future.
-    if (uid == 0) {
-        uid = Core::authenticateUser(msg.user, msg.password);
-    }
+    _loginPending = true;
+    auto* watcher = new QFutureWatcher<UserId>(this);
+    connect(watcher, &QFutureWatcher<UserId>::finished, this,
+            [this, watcher, userName = msg.user, deadline] {
+        watcher->deleteLater();
+        _loginPending = false;
+        if (!socket() || socket()->state() != QAbstractSocket::ConnectedState)
+            return;
+        if (deadline.hasExpired()) {
+            socket()->abort();
+            return;
+        }
+        finishLogin(userName, watcher->result());
+    });
+    QTimer::singleShot(loginDeadlineMs, watcher, [this, watcher] {
+        if (!watcher->isFinished() && socket())
+            socket()->abort();
+    });
+    watcher->setFuture(future);
+}
 
-    if (uid == 0) {
-        qInfo() << qPrintable(tr("Invalid login attempt from %1 as \"%2\"").arg(hostAddress().toString(), msg.user));
+void CoreAuthHandler::finishLogin(const QString& userName, UserId uid)
+{
+    if (!uid.isValid()) {
+        qInfo() << qPrintable(tr("Invalid login attempt from %1 as \"%2\"").arg(hostAddress().toString(), userName));
         _peer->dispatch(Protocol::LoginFailed(tr(
             "<b>Invalid username or password!</b><br>The username/password combination you supplied could not be found in the database.")));
         if (_metricsServer) {
-            _metricsServer->addLoginAttempt(msg.user, false);
+            _metricsServer->addLoginAttempt(userName, false);
         }
         return;
     }
@@ -335,7 +355,7 @@ void CoreAuthHandler::handle(const Protocol::Login& msg)
     }
 
     qInfo() << qPrintable(tr("Client %1 initialized and authenticated successfully as \"%2\" (UserId: %3).")
-                              .arg(_peer->address(), msg.user, QString::number(uid.toInt())));
+                              .arg(_peer->address(), userName, QString::number(uid.toInt())));
 
     const auto& clientFeatures = _peer->features();
     auto unsupported = clientFeatures.toStringList(false);

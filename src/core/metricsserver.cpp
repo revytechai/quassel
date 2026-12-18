@@ -27,9 +27,18 @@
 #include <QHostAddress>
 #include <QStringList>
 #include <QTcpSocket>
+#include <QTimer>
 
 #include "core.h"
 #include "corenetwork.h"
+
+namespace {
+// The metrics listener accepts one HTTP request line, capped at 4096 bytes.
+// Close incomplete lines and connections that cannot drain the response.
+constexpr int metricsRequestLineBytes = 4096;
+constexpr int metricsConnectionDeadlineMs = 5000;
+constexpr int maxMetricsConnections = 32;
+}
 
 MetricsServer::MetricsServer(QObject* parent)
     : QObject(parent)
@@ -135,8 +144,21 @@ void MetricsServer::incomingConnection()
     Q_ASSERT(server);
     while (server->hasPendingConnections()) {
         QTcpSocket* socket = server->nextPendingConnection();
-        connect(socket, &QIODevice::readyRead, this, &MetricsServer::respond);
-        connect(socket, &QAbstractSocket::disconnected, socket, &QObject::deleteLater);
+        if (_activeConnections >= maxMetricsConnections) {
+            socket->abort();
+            socket->deleteLater();
+            continue;
+        }
+        ++_activeConnections;
+        socket->setReadBufferSize(metricsRequestLineBytes);
+        connect(socket, &QIODevice::readyRead, this, [this, socket] { respond(socket); });
+        connect(socket, &QAbstractSocket::disconnected, this, [this, socket] {
+            --_activeConnections;
+            socket->deleteLater();
+        });
+        QTimer::singleShot(metricsConnectionDeadlineMs, socket, [socket] { socket->abort(); });
+        if (socket->bytesAvailable() > 0)
+            respond(socket);
     }
 }
 
@@ -158,14 +180,14 @@ QString parseHttpString(const QByteArray& request, int& index)
     return content;
 }
 
-void MetricsServer::respond()
+void MetricsServer::respond(QTcpSocket* socket)
 {
-    auto socket = qobject_cast<QTcpSocket*>(sender());
-    Q_ASSERT(socket);
-
     if (!socket->canReadLine()) {
+        if (socket->bytesAvailable() >= metricsRequestLineBytes)
+            socket->abort();
         return;
     }
+    disconnect(socket, &QIODevice::readyRead, this, nullptr);
 
     int index = 0;
     QString verb;
@@ -173,7 +195,7 @@ void MetricsServer::respond()
     QString version;
     QByteArray request;
     for (int i = 0; i < 5 && verb == ""; i++) {
-        request = socket->readLine(4096);
+        request = socket->readLine(metricsRequestLineBytes + 1);
         if (request.endsWith("\r\n")) {
             request.chop(2);
         }

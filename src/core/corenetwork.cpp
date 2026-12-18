@@ -352,6 +352,19 @@ void CoreNetwork::connectToIrc(bool reconnecting)
 
 void CoreNetwork::disconnectFromIrc(bool requested, const QString& reason, bool withReconnect)
 {
+    const auto quitReason = reason.isEmpty() && identityPtr() ? identityPtr()->quitReason() : reason;
+    QByteArray admittedQuit;
+    if (const auto* policy = coreSession()->activeAgentInputPolicy(); policy && !_shuttingDown
+        && socketState() == QAbstractSocket::ConnectedState) {
+        admittedQuit = IrcEncoder::writeMessage({}, {}, "QUIT", {serverEncode(quitReason)});
+        if (!agentPolicyAllowsLine(*policy, admittedQuit)) {
+            rejectAgentInput(tr("Action denied by Agent account policy."));
+            return;
+        }
+        if (!coreSession()->admitAgentLines(1))
+            return;
+    }
+
     // Disconnecting from the network, should expect a socket close or error
     _disconnectExpected = true;
     _quitRequested = requested;  // see socketDisconnected();
@@ -373,10 +386,7 @@ void CoreNetwork::disconnectFromIrc(bool requested, const QString& reason, bool 
         Core::setAwayMessage(userId(), networkId(), awayMsg);
     }
 
-    if (reason.isEmpty() && identityPtr())
-        _quitReason = identityPtr()->quitReason();
-    else
-        _quitReason = reason;
+    _quitReason = quitReason;
 
     showMessage(NetworkInternalMessage(
         Message::Server,
@@ -400,7 +410,10 @@ void CoreNetwork::disconnectFromIrc(bool requested, const QString& reason, bool 
     }
     else {
         if (socketState() == QAbstractSocket::ConnectedState) {
-            userInputHandler()->issueQuit(_quitReason, false);
+            if (!admittedQuit.isEmpty())
+                sendOrQueueIrcLine(admittedQuit, false, true);
+            else
+                userInputHandler()->issueQuit(_quitReason, false);
         }
         else {
             _socket->close();
@@ -459,32 +472,39 @@ bool CoreNetwork::rejectAgentInput(const QString& reason)
     return false;
 }
 
+bool CoreNetwork::agentPolicyAllowsLine(const AgentPolicy& policy, const QByteArray& line) const
+{
+    // Validate the exact outgoing IRC line, including the codec's output.
+    if (line.contains('\r') || line.contains('\n') || line.contains('\0'))
+        return false;
+
+    QHash<IrcTagKey, QString> tags;
+    QString prefix;
+    QString command;
+    QList<QByteArray> rawParameters;
+    IrcDecoder::parseMessage([](const QByteArray& value) { return QString::fromLatin1(value); }, line, tags, prefix, command, rawParameters);
+    QStringList parameters;
+    for (const auto& raw : rawParameters)
+        parameters.append(serverDecode(raw));
+    return prefix.isEmpty() && policy.allowsIrcCommand(*this, command.toUpper(), parameters);
+}
+
 void CoreNetwork::putRawLine(const QByteArray& s, bool prepend)
 {
-    if (coreSession()->activeAgentInputPolicy()) {
-        // Scope the policy to user input, including alias expansion. Parse
-        // the exact outgoing IRC line, including the codec's output.
-        if (s.contains('\r') || s.contains('\n') || s.contains('\0')) {
-            rejectAgentInput(tr("Action denied: Invalid characters in an IRC command."));
+    const auto* policy = coreSession()->activeAgentInputPolicy();
+    if (policy) {
+        if (!agentPolicyAllowsLine(*policy, s)) {
+            rejectAgentInput(tr("Action denied by Agent account policy."));
             return;
         }
-
-        QHash<IrcTagKey, QString> tags;
-        QString prefix;
-        QString command;
-        QList<QByteArray> rawParameters;
-        IrcDecoder::parseMessage([](const QByteArray& value) { return QString::fromLatin1(value); }, s, tags, prefix, command, rawParameters);
-        QStringList parameters;
-        for (const auto& raw : rawParameters)
-            parameters.append(serverDecode(raw));
-        if (!prefix.isEmpty()) {
-            rejectAgentInput(tr("Action denied: Client IRC commands cannot include a source prefix."));
-            return;
-        }
-        if (!agentInputAllows(command.toUpper(), parameters))
+        if (!coreSession()->admitAgentLines(1))
             return;
     }
+    sendOrQueueIrcLine(s, prepend, policy != nullptr);
+}
 
+void CoreNetwork::sendOrQueueIrcLine(const QByteArray& s, bool prepend, bool fromAgent)
+{
     if (_tokenBucket > 0 || (_skipMessageRates && _msgQueue.isEmpty())) {
         // If there's tokens remaining, ...
         // Or rate limits don't apply AND no messages are in queue (to prevent out-of-order), ...
@@ -495,11 +515,11 @@ void CoreNetwork::putRawLine(const QByteArray& s, bool prepend)
         // Otherwise, queue the message for later
         if (prepend) {
             // Jump to the start, skipping other messages
-            _msgQueue.prepend(s);
+            _msgQueue.prepend({s, fromAgent});
         }
         else {
             // Add to back, waiting in order
-            _msgQueue.append(s);
+            _msgQueue.append({s, fromAgent});
         }
         if (_metricsServer) {
             _metricsServer->messageQueue(userId(), _msgQueue.size());
@@ -514,11 +534,31 @@ void CoreNetwork::putCmd(const QString& cmd, const QList<QByteArray>& params, co
 
 void CoreNetwork::putCmd(const QString& cmd, const QList<QList<QByteArray>>& params, const QByteArray& prefix, const QHash<IrcTagKey, QString>& tags, bool prependAll)
 {
-    QListIterator<QList<QByteArray>> i(params);
-    while (i.hasNext()) {
-        QList<QByteArray> msg = i.next();
-        putCmd(cmd, msg, prefix, tags, prependAll);
+    const auto* policy = coreSession()->activeAgentInputPolicy();
+    if (!policy) {
+        for (const auto& parameters : params)
+            putCmd(cmd, parameters, prefix, tags, prependAll);
+        return;
     }
+    if (params.isEmpty() || coreSession()->agentInputDenied())
+        return;
+
+    // Admit a split message as a batch so a quota denial can't send a
+    // prefix of the message while the handler reports that it failed.
+    QList<QByteArray> lines;
+    for (const auto& parameters : params) {
+        auto line = IrcEncoder::writeMessage(tags, prefix, cmd, parameters);
+        if (!agentPolicyAllowsLine(*policy, line)) {
+            rejectAgentInput(tr("Action denied by Agent account policy."));
+            return;
+        }
+        lines.append(std::move(line));
+    }
+    if (!coreSession()->admitAgentLines(lines.size()))
+        return;
+
+    for (const auto& line : lines)
+        sendOrQueueIrcLine(line, prependAll, true);
 }
 
 void CoreNetwork::setChannelJoined(const QString& channel)
@@ -1708,7 +1748,10 @@ void CoreNetwork::fillBucketAndProcessQueue()
 
     // As long as there's tokens available and messages remaining, sending messages from the queue
     while (!_msgQueue.empty() && _tokenBucket > 0) {
-        writeToSocket(_msgQueue.takeFirst());
+        const auto pending = _msgQueue.takeFirst();
+        if (!pending.fromAgent || agentPolicyAllowsLine(Core::agentPolicy(userId()), pending.line)) {
+            writeToSocket(pending.line);
+        }
         if (_metricsServer) {
             _metricsServer->messageQueue(userId(), _msgQueue.size());
         }
@@ -1749,26 +1792,37 @@ Network::Server CoreNetwork::usedServer() const
 
 void CoreNetwork::requestConnect() const
 {
-    if (_shuttingDown) {
+    if (_shuttingDown || !coreSession()->canControlIrcConnection()) {
         return;
     }
     if (connectionState() != Disconnected) {
         qWarning() << "Requesting connect while already being connected!";
         return;
     }
-    QMetaObject::invokeMethod(const_cast<CoreNetwork*>(this), "connectToIrc", Qt::QueuedConnection);
+    auto* network = const_cast<CoreNetwork*>(this);
+    QMetaObject::invokeMethod(network, [network] {
+        if (!network->_shuttingDown && network->connectionState() == Disconnected
+            && network->coreSession()->canControlIrcConnection()) {
+            network->connectToIrc();
+        }
+    }, Qt::QueuedConnection);
 }
 
 void CoreNetwork::requestDisconnect() const
 {
-    if (_shuttingDown) {
-        return;
-    }
+    const_cast<CoreNetwork*>(this)->tryRequestDisconnect();
+}
+
+bool CoreNetwork::tryRequestDisconnect()
+{
+    if (_shuttingDown || !coreSession()->canControlIrcConnection())
+        return false;
+
     if (connectionState() == Disconnected) {
         qWarning() << "Requesting disconnect while not being connected!";
-        return;
+        return true;
     }
-    userInputHandler()->handleQuit(BufferInfo(), QString());
+    return coreSession()->runUserCommand(*this, [this] { disconnectFromIrc(); });
 }
 
 void CoreNetwork::requestSetNetworkInfo(const NetworkInfo& info)

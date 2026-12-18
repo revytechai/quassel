@@ -28,6 +28,8 @@
 
 #pragma once
 
+#include <QDeadlineTimer>
+
 #include "authenticator.h"
 #include "core.h"
 
@@ -64,13 +66,14 @@ public slots:
 
     bool setup(const QVariantMap& settings, const QProcessEnvironment& environment, bool loadFromEnvironment) override;
     State init(const QVariantMap& settings, const QProcessEnvironment& environment, bool loadFromEnvironment) override;
-    UserId validateUser(const QString& user, const QString& password) override;
+    UserId validateUser(const QString& user, const QString& password,
+                        QDeadlineTimer deadline = QDeadlineTimer::Forever) override;
 
 protected:
     void setAuthProperties(const QVariantMap& properties, const QProcessEnvironment& environment, bool loadFromEnvironment);
-    bool ldapConnect();
+    bool ldapConnect(QDeadlineTimer deadline);
     void ldapDisconnect();
-    bool ldapAuth(const QString& username, const QString& password);
+    bool ldapAuth(const QString& username, const QString& password, QDeadlineTimer deadline);
 
     // Protected methods for retrieving info about the LDAP connection.
     QString hostName() const { return _hostName; }
@@ -79,6 +82,8 @@ protected:
     QString baseDN() const { return _baseDN; }
 
 private:
+    bool setOperationDeadline(QDeadlineTimer deadline);
+
     QString _hostName;
     int _port;
     QString _bindDN;

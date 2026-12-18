@@ -26,10 +26,16 @@
 #include <vector>
 
 #include <QDateTime>
+#include <QDeadlineTimer>
+#include <QElapsedTimer>
+#include <QFuture>
+#include <QHash>
+#include <QQueue>
 #include <QMutex>
 #include <QPointer>
 #include <QSslSocket>
 #include <QString>
+#include <QThreadPool>
 #include <QTimer>
 #include <QVariant>
 
@@ -74,6 +80,9 @@ public:
      * Shuts down active core sessions, saves state and emits the shutdownComplete() signal afterwards.
      */
     void shutdown();
+
+    QFuture<UserId> beginNativeLogin(const QHostAddress& address, const QString& userName, const QString& password,
+                                     QDeadlineTimer deadline);
 
     /*** Storage access ***/
     // These methods are threadsafe.
@@ -837,6 +846,11 @@ private:
 private:
     static Core* _instance;
     QSet<CoreAuthHandler*> _connectingClients;
+    QThreadPool _nativeLoginPool;
+    QThreadPool _externalLoginPool;
+    QElapsedTimer _nativeLoginClock;
+    QQueue<QPair<qint64, QHostAddress>> _nativeLoginAttempts;
+    QHash<QHostAddress, int> _nativeLoginAttemptsByAddress;
     QHash<UserId, SessionThread*> _sessions;
     DeferredSharedPtr<Storage> _storage;              ///< Active storage backend
     DeferredSharedPtr<Authenticator> _authenticator;  ///< Active authenticator

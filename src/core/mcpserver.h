@@ -137,6 +137,7 @@ private:
     bool validateAndTouchSession(const QString& sessionId, const McpAuthContext& auth, qint64 nowMs, bool removeOnMatch = false);
     bool parseHttpHeaders(ClientConnection& conn, const QByteArray& headerBytes);
     bool parseContentLengthHeader(ClientConnection& conn);
+    bool requestDeadlineExpired(const ClientConnection& conn) const;
     bool authenticateHttpRequest(ClientConnection& conn, McpAuthContext& outAuth);
     bool rejectAuthFailure(ClientConnection& conn, const QString& peerIp, const QByteArray& wwwAuth, const QByteArray& body);
     void reapIdleConnections();

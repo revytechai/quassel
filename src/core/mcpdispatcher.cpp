@@ -969,18 +969,18 @@ QJsonObject McpDispatcher::executeTool(const McpAuthContext& auth,
             return makeError(id, ErrInvalidRequest, "Session is not active.");
         }
 
-        bool ok = false;
-        st->invokeOnSession([netId, &ok](CoreSession* sess) {
+        std::optional<bool> disconnected;
+        st->invokeOnSession([netId, &disconnected](CoreSession* sess) {
             CoreNetwork* cn = sess ? sess->network(netId) : nullptr;
-            if (cn) {
-                cn->requestDisconnect();
-                ok = true;
-            }
+            if (cn)
+                disconnected = cn->tryRequestDisconnect();
         });
 
-        if (!ok) {
+        if (!disconnected) {
             return makeError(id, ErrInvalidParams, QString("Network ID %1 not found in session.").arg(netId.toInt()));
         }
+        if (!*disconnected)
+            return makeError(id, ErrPolicyDenied, "The session denied the disconnect request.");
 
         QJsonObject res;
         res["status"] = "disconnecting";

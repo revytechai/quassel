@@ -83,6 +83,9 @@ void CoreBufferSyncer::requestSetLastSeenMsg(BufferId buffer, const MsgId& msgId
 
 void CoreBufferSyncer::requestSetMarkerLine(BufferId buffer, const MsgId& msgId)
 {
+    if (!Core::getBufferInfo(_coreSession->user(), buffer).isValid())
+        return;
+
     if (setMarkerLine(buffer, msgId))
         dirtyMarkerLineBuffers << buffer;
 }
