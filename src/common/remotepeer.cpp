@@ -46,6 +46,7 @@ RemotePeer::RemotePeer(::AuthHandler* authHandler, QTcpSocket* socket, Compresso
     , _heartBeatCount(0)
     , _lag(0)
     , _msgSize(0)
+    , _messageSizeLimit(maxMessageSize)
 {
     socket->setParent(this);
     connect(socket, &QAbstractSocket::stateChanged, this, &RemotePeer::onSocketStateChanged);
@@ -205,7 +206,7 @@ void RemotePeer::close(const QString& reason)
 void RemotePeer::onReadyRead()
 {
     QByteArray msg;
-    while (readMessage(msg)) {
+    while (isOpen() && readMessage(msg)) {
         if (SignalProxy::current())
             SignalProxy::current()->setSourcePeer(this);
 
@@ -216,6 +217,11 @@ void RemotePeer::onReadyRead()
     }
 }
 
+void RemotePeer::setMessageSizeLimit(quint32 limit)
+{
+    _messageSizeLimit = limit == 0 ? maxMessageSize : qMin(limit, maxMessageSize);
+}
+
 bool RemotePeer::readMessage(QByteArray& msg)
 {
     if (_msgSize == 0) {
@@ -224,7 +230,7 @@ bool RemotePeer::readMessage(QByteArray& msg)
         _compressor->read((char*) &_msgSize, 4);
         _msgSize = qFromBigEndian<quint32>(_msgSize);
 
-        if (_msgSize > maxMessageSize) {
+        if (_msgSize > _messageSizeLimit) {
             close("Peer tried to send package larger than max package size!");
             return false;
         }

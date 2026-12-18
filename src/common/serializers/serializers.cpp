@@ -20,7 +20,13 @@
 
 #include "serializers.h"
 
+#include <QScopedValueRollback>
+
 namespace {
+
+// The wire types form shallow lists and maps. Bound recursive QVariant
+// envelopes, including those reached via custom types containing a map.
+constexpr unsigned maxVariantDepth = 64;
 
 template<typename T>
 bool toVariant(QDataStream& stream, Quassel::Features features, QVariant& data)
@@ -86,6 +92,13 @@ bool Serializers::deserialize(QDataStream& stream, const Quassel::Features& feat
 
 bool Serializers::deserialize(QDataStream& stream, const Quassel::Features& features, QVariant& data)
 {
+    // Decoding is synchronous, and nested overloads share this thread's budget.
+    static thread_local unsigned depth = 0;
+    if (depth >= maxVariantDepth) {
+        stream.setStatus(QDataStream::ReadCorruptData);
+        return false;
+    }
+    const QScopedValueRollback depthGuard(depth, depth + 1);
     Types::VariantType type;
     int8_t isNull;
     if (!deserialize(stream, features, type))

@@ -26,6 +26,19 @@
 
 #include "core.h"
 
+namespace {
+
+// PROXY v1 lines, including the longest IPv6 form and its CRLF, fit in 107 bytes.
+constexpr qsizetype maxProxyLineBytes = 107;
+constexpr int handshakeTimeoutMs = 120'000;
+constexpr qint64 handshakeReadBufferBytes = 32 * 1024;
+constexpr qint64 maxPendingHandshakeReplyBytes = 512 * 1024;
+// Client registration, setup and login carry metadata and form fields.
+// Large synchronization and backlog frames are accepted after authentication.
+constexpr quint32 maxHandshakeFrameBytes = 256 * 1024;
+
+}  // namespace
+
 CoreAuthHandler::CoreAuthHandler(QSslSocket* socket, QObject* parent)
     : AuthHandler(parent)
     , _peer(nullptr)
@@ -37,11 +50,18 @@ CoreAuthHandler::CoreAuthHandler(QSslSocket* socket, QObject* parent)
     , _legacy(false)
     , _clientRegistered(false)
     , _connectionFeatures(0)
+    , _handshakeTimer(new QTimer(this))
 {
+    socket->setParent(this);
+    socket->setReadBufferSize(handshakeReadBufferBytes);
     setSocket(socket);
     connect(socket, &QIODevice::readyRead, this, &CoreAuthHandler::onReadyRead);
 
-    // TODO: Timeout for the handshake phase
+    _handshakeTimer->setSingleShot(true);
+    connect(_handshakeTimer, &QTimer::timeout, socket, &QAbstractSocket::abort);
+    _handshakeTimer->start(handshakeTimeoutMs);
+    if (socket->bytesAvailable())
+        QTimer::singleShot(0, this, &CoreAuthHandler::onReadyRead);
 }
 
 void CoreAuthHandler::onReadyRead()
@@ -51,16 +71,19 @@ void CoreAuthHandler::onReadyRead()
         return;
 
     if (!_proxyReceived) {
-        quint32 magic;
-        socket()->peek((char*) &magic, 4);
-        magic = qFromBigEndian<quint32>(magic);
+        const auto prefix = socket()->peek(4);
+        if (prefix.size() < 4)
+            return;
 
-        if (magic == Protocol::proxyMagic) {
-            if (!socket()->canReadLine()) {
+        if (qFromBigEndian<quint32>(prefix.constData()) == Protocol::proxyMagic) {
+            const auto header = socket()->peek(maxProxyLineBytes);
+            const auto newline = header.indexOf('\n');
+            if (newline < 0) {
+                if (header.size() == maxProxyLineBytes)
+                    socket()->abort();
                 return;
             }
-            QByteArray line = socket()->readLine(108);
-            _proxyLine = ProxyLine::parseProxyLine(line);
+            _proxyLine = ProxyLine::parseProxyLine(socket()->read(newline + 1));
             if (_proxyLine.protocol != QAbstractSocket::UnknownNetworkLayerProtocol) {
                 QList<QString> subnets = Quassel::optionValue("proxy-cidr").split(",");
                 for (const QString& subnet : subnets) {
@@ -148,6 +171,8 @@ void CoreAuthHandler::onReadyRead()
             return;
         }
     }
+    if (_supportedProtos.size() == 16)
+        socket()->abort();
 }
 
 void CoreAuthHandler::setPeer(RemotePeer* peer)
@@ -155,6 +180,7 @@ void CoreAuthHandler::setPeer(RemotePeer* peer)
     qDebug().nospace() << "Using " << qPrintable(peer->protocolName()) << "...";
 
     _peer = peer;
+    _peer->setMessageSizeLimit(maxHandshakeFrameBytes);
     if (_proxyLine.protocol != QAbstractSocket::UnknownNetworkLayerProtocol) {
         _peer->setProxyLine(_proxyLine);
     }
@@ -183,7 +209,25 @@ bool CoreAuthHandler::checkClientRegistered()
         _peer->close();
         return false;
     }
-    return true;
+    return checkHandshakeTransport(_peer->isEncrypted());
+}
+
+bool CoreAuthHandler::checkHandshakeTransport(bool encryptionEnabled)
+{
+    // Stop accepting requests when earlier replies are backlogged in either
+    // the plaintext or encrypted socket queue.
+    if (socket()->bytesToWrite() + socket()->encryptedBytesToWrite() >= maxPendingHandshakeReplyBytes) {
+        socket()->abort();
+        return false;
+    }
+
+    if (!Quassel::isOptionSet("require-tls") || encryptionEnabled || _peer->isLocal())
+        return true;
+
+    qInfo() << qPrintable(tr("TLS required but unencrypted connection attempt from %1").arg(hostAddress().toString()));
+    _peer->dispatch(Protocol::ClientDenied(tr("<b>TLS is required!</b><br>You need to use TLS in order to connect to this core.")));
+    _peer->close();
+    return false;
 }
 
 void CoreAuthHandler::handle(const Protocol::RegisterClient& msg)
@@ -194,12 +238,8 @@ void CoreAuthHandler::handle(const Protocol::RegisterClient& msg)
     else
         useSsl = _connectionFeatures & Protocol::Encryption;
 
-    if (Quassel::isOptionSet("require-ssl") && !useSsl && !_peer->isLocal()) {
-        qInfo() << qPrintable(tr("SSL required but non-SSL connection attempt from %1").arg(hostAddress().toString()));
-        _peer->dispatch(Protocol::ClientDenied(tr("<b>SSL is required!</b><br>You need to use SSL in order to connect to this core.")));
-        _peer->close();
+    if (!checkHandshakeTransport(useSsl))
         return;
-    }
 
     _peer->setFeatures(std::move(msg.features));
     _peer->setBuildDate(msg.buildDate);
@@ -310,6 +350,9 @@ void CoreAuthHandler::handle(const Protocol::Login& msg)
         qInfo() << qPrintable(tr("Client supports unknown features: %1").arg(clientFeatures.unknownFeatures().join(", ")));
     }
 
+    _handshakeTimer->stop();
+    socket()->setReadBufferSize(0);
+    _peer->setMessageSizeLimit(0);
     disconnect(socket(), nullptr, this, nullptr);
     disconnect(_peer, nullptr, this, nullptr);
     _peer->setParent(nullptr);  // Core needs to take care of this one now!

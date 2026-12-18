@@ -73,11 +73,13 @@ private slots:
 
 private:
     bool initStreams();
+    void scheduleRead();
     void writeData();
 
 private:
     QTcpSocket* _socket;
     CompressionLevel _level;
+    bool _readScheduled{false};
 
     QByteArray _readBuffer;
     QByteArray _writeBuffer;

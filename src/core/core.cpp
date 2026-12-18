@@ -790,11 +790,25 @@ void Core::stopListening(const QString& reason)
 
 void Core::incomingConnection()
 {
+    // Count in-progress handshakes across both listeners. Key the per-source
+    // limit on the transport address, which is available before proxy parsing.
+    constexpr qsizetype maxPendingHandshakes = 64;
+    constexpr qsizetype maxPendingHandshakesPerAddress = 8;
     auto* server = qobject_cast<SslServer*>(sender());
     Q_ASSERT(server);
     while (server->hasPendingConnections()) {
         auto socket = qobject_cast<QSslSocket*>(server->nextPendingConnection());
         Q_ASSERT(socket);
+
+        const auto address = socket->peerAddress();
+        if (_connectingClients.size() >= maxPendingHandshakes
+            || std::count_if(_connectingClients.cbegin(), _connectingClients.cend(), [&address](const auto* handler) {
+                   return handler->socket()->peerAddress().isEqual(address, QHostAddress::ConvertV4MappedToIPv4);
+               }) >= maxPendingHandshakesPerAddress) {
+            socket->abort();
+            socket->deleteLater();
+            continue;
+        }
 
         auto* handler = new CoreAuthHandler(socket, this);
         _connectingClients.insert(handler);

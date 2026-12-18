@@ -58,7 +58,7 @@ SslServer::SslServer(QObject* parent)
         // If the core is unable to load a certificate, and "--require-ssl"/"--require-tls" is specified,
         // do not proceed, throw an exception and quit. This prevents the core from falling
         // back to a plaintext-only core when they should be expecting SSL/TLS only.
-        if (Quassel::isOptionSet("require-ssl") || Quassel::isOptionSet("require-tls")) {
+        if (Quassel::isOptionSet("require-tls")) {
             throw ExitException{EXIT_FAILURE, tr("--require-ssl/--require-tls is set, but no SSL/TLS certificate is available. Exiting.\n"
                                                  "Please see https://quassel-irc.org/faq/cert to learn how to enable SSL/TLS support.")};
         }

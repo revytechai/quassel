@@ -41,8 +41,9 @@ TEST(SqliteSchemaTest, malformedVersionDoesNotReplaceExistingMetadata)
     const QString connection = QStringLiteral("malformed-schema-fixture");
     const auto cleanup = qScopeGuard([&] {
         QSqlDatabase::removeDatabase(connection);
-        if (QFile::exists(path))
+        if (QFile::exists(path)) {
             EXPECT_TRUE(QFile::remove(path));
+        }
     });
     {
         auto db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), connection);

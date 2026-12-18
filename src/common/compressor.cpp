@@ -48,7 +48,7 @@ Compressor::Compressor(QTcpSocket* socket, Compressor::CompressionLevel level, Q
     // It's possible that more data has already arrived during the handshake, so readyRead() wouldn't be triggered.
     // However, we want to give RemotePeer a chance to connect to our signals, so trigger this asynchronously.
     if (socket->bytesAvailable())
-        QTimer::singleShot(0, this, &Compressor::readData);
+        scheduleRead();
 }
 
 Compressor::~Compressor()
@@ -120,8 +120,8 @@ qint64 Compressor::read(char* data, qint64 maxSize)
         _readBuffer = _readBuffer.mid(n);
 
     // If there's still data left in the socket buffer, make sure to schedule a read
-    if (_socket->bytesAvailable())
-        QTimer::singleShot(0, this, &Compressor::readData);
+    if (_socket->bytesAvailable() || !_inputBuffer.isEmpty() || (_inflater && _inflater->avail_out == 0))
+        scheduleRead();
 
     return n;
 }
@@ -141,16 +141,30 @@ qint64 Compressor::write(const char* data, qint64 count, WriteBufferHint flush)
     return count;
 }
 
+void Compressor::scheduleRead()
+{
+    if (_readScheduled)
+        return;
+
+    _readScheduled = true;
+    QTimer::singleShot(0, this, [this] {
+        _readScheduled = false;
+        readData();
+    });
+}
+
 void Compressor::readData()
 {
     // don't try to read more data if we're already closing
     if (_socket->state() != QAbstractSocket::ConnectedState)
         return;
 
-    if (!_socket->bytesAvailable() || _readBuffer.size() >= maxBufferSize)
+    if (_readBuffer.size() >= maxBufferSize)
         return;
 
     if (compressionLevel() == NoCompression) {
+        if (!_socket->bytesAvailable())
+            return;
         _readBuffer.append(_socket->read(maxBufferSize - _readBuffer.size()));
         emit readyRead();
         return;
@@ -162,14 +176,20 @@ void Compressor::readData()
     // considering that otherwise (using an intermediate buffer) we'd copy around data for every single message.
     // TODO: Benchmark if it would still make sense to squeeze the buffer from time to time (e.g. after initial sync)!
 
-    while (_socket->bytesAvailable() && _readBuffer.size() + ioBufferSize < maxBufferSize && _inputBuffer.size() < ioBufferSize) {
-        _readBuffer.resize(_readBuffer.size() + ioBufferSize);
-        _inputBuffer.append(_socket->read(ioBufferSize - _inputBuffer.size()));
+    // A bounded socket buffer can run dry before zlib has drained its input.
+    // A full output chunk can also leave output pending inside zlib itself.
+    while (_socket->state() == QAbstractSocket::ConnectedState && _readBuffer.size() < maxBufferSize
+           && (_socket->bytesAvailable() || !_inputBuffer.isEmpty() || _inflater->avail_out == 0)) {
+        const auto outputSize = qMin<qsizetype>(ioBufferSize, maxBufferSize - _readBuffer.size());
+        const auto outputOffset = _readBuffer.size();
+        _readBuffer.resize(outputOffset + outputSize);
+        if (_inputBuffer.size() < ioBufferSize)
+            _inputBuffer.append(_socket->read(ioBufferSize - _inputBuffer.size()));
 
         _inflater->next_in = reinterpret_cast<unsigned char*>(_inputBuffer.data());
         _inflater->avail_in = _inputBuffer.size();
-        _inflater->next_out = reinterpret_cast<unsigned char*>(_readBuffer.data() + _readBuffer.size() - ioBufferSize);
-        _inflater->avail_out = ioBufferSize;
+        _inflater->next_out = reinterpret_cast<unsigned char*>(_readBuffer.data() + outputOffset);
+        _inflater->avail_out = outputSize;
 
         const unsigned char* orig_out = _inflater->next_out;  // so we see if we have actually produced any output
 
