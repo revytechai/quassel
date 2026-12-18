@@ -20,6 +20,8 @@
 
 #include "mcpdispatcher.h"
 
+#include <optional>
+
 #include <QJsonDocument>
 #include <QMutexLocker>
 #include <QSet>
@@ -1235,19 +1237,21 @@ QJsonObject McpDispatcher::executeTool(const McpAuthContext& auth,
             return makeError(id, ErrInternalError, "Could not start session.");
         }
 
-        bool dispatched = false;
+        std::optional<bool> dispatched;
         st->invokeOnSession([netId, chanName, key, &dispatched](CoreSession* sess) {
             CoreNetwork* cn = sess ? sess->network(netId) : nullptr;
             if (cn) {
                 BufferInfo statusBuf = Core::bufferInfo(sess->user(), netId, BufferInfo::StatusBuffer);
                 const QString joinCmd = key.isEmpty() ? QStringLiteral("/join %1").arg(chanName) : QStringLiteral("/join %1 %2").arg(chanName, key);
-                cn->userInput(statusBuf, joinCmd);
-                dispatched = true;
+                dispatched = cn->userInput(statusBuf, joinCmd);
             }
         });
 
         if (!dispatched) {
             return makeError(id, ErrInvalidParams, QString("Network ID %1 is not active.").arg(netId.toInt()));
+        }
+        if (!*dispatched) {
+            return makeError(id, ErrPolicyDenied, "Policy Denied: The IRC command was refused by the live Agent policy.");
         }
 
         QJsonObject res;
@@ -1281,19 +1285,21 @@ QJsonObject McpDispatcher::executeTool(const McpAuthContext& auth,
             return makeError(id, ErrInvalidRequest, "Session is not active.");
         }
 
-        bool dispatched = false;
+        std::optional<bool> dispatched;
         st->invokeOnSession([netId, chanName, reason, &dispatched](CoreSession* sess) {
             CoreNetwork* cn = sess ? sess->network(netId) : nullptr;
             if (cn) {
                 BufferInfo chanBuf = Core::bufferInfo(sess->user(), netId, BufferInfo::ChannelBuffer, chanName, false);
                 const QString partCmd = reason.isEmpty() ? QStringLiteral("/part %1").arg(chanName) : QStringLiteral("/part %1 %2").arg(chanName, reason);
-                cn->userInput(chanBuf, partCmd);
-                dispatched = true;
+                dispatched = cn->userInput(chanBuf, partCmd);
             }
         });
 
         if (!dispatched) {
             return makeError(id, ErrInvalidParams, QString("Network ID %1 is not active.").arg(netId.toInt()));
+        }
+        if (!*dispatched) {
+            return makeError(id, ErrPolicyDenied, "Policy Denied: The IRC command was refused by the live Agent policy.");
         }
 
         QJsonObject res;
@@ -1333,18 +1339,20 @@ QJsonObject McpDispatcher::executeTool(const McpAuthContext& auth,
             return makeError(id, ErrInvalidRequest, "Session is not active.");
         }
 
-        bool dispatched = false;
+        std::optional<bool> dispatched;
         st->invokeOnSession([netId, chanName, topic, &dispatched](CoreSession* sess) {
             CoreNetwork* cn = sess ? sess->network(netId) : nullptr;
             if (cn) {
                 BufferInfo chanBuf = Core::bufferInfo(sess->user(), netId, BufferInfo::ChannelBuffer, chanName, false);
-                cn->userInput(chanBuf, QStringLiteral("/topic %1 %2").arg(chanName, topic));
-                dispatched = true;
+                dispatched = cn->userInput(chanBuf, QStringLiteral("/topic %1 %2").arg(chanName, topic));
             }
         });
 
         if (!dispatched) {
             return makeError(id, ErrInvalidParams, QString("Network ID %1 is not active.").arg(netId.toInt()));
+        }
+        if (!*dispatched) {
+            return makeError(id, ErrPolicyDenied, "Policy Denied: The IRC command was refused by the live Agent policy.");
         }
 
         QJsonObject res;

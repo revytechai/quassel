@@ -76,8 +76,10 @@ public:
     CoreNetwork* network(NetworkId) const;
     CoreIdentity* identity(IdentityId) const;
     bool canModifyNetworks() const;
-    void processUserInput(CoreNetwork& network, const BufferInfo& bufferInfo, const QString& input);
-    const AgentPolicy* activeAgentInputPolicy() const { return _agentInputPolicy; }
+    bool processUserInput(CoreNetwork& network, const BufferInfo& bufferInfo, const QString& input, bool fromPerform);
+    const AgentPolicy* activeAgentInputPolicy() const;
+    void markAgentInputDenied();
+    bool consumeAgentOutput(const QString& networkName);
 
     /**
      * Returns the optionally strict-compliant ident for the given user identity
@@ -257,7 +259,8 @@ private:
     QSet<NetworkId> _networksPendingDisconnect;
 
     QQueue<qint64> _agentMsgTimestampsMs;
-    const AgentPolicy* _agentInputPolicy{nullptr};
+    struct AgentInput;
+    AgentInput* _agentInput{nullptr};
 
     CoreBufferSyncer* _bufferSyncer;
     CoreBacklogManager* _backlogManager;

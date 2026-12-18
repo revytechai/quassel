@@ -575,6 +575,7 @@ TEST_F(McpLiveTransportTest, nativeAgentChecksUseExpandedCommandsAndLiveNetworkP
     Core::setAccountType(uid, AccountType::Agent);
     AgentPolicy policy;
     policy.allowedChannels = {"#general"};
+    policy.maxMessagesPerMinute = 2;
     Core::setAgentPolicy(uid, policy);
     NetworkInfo info;
     info.networkName = "Native policy";
@@ -591,6 +592,7 @@ TEST_F(McpLiveTransportTest, nativeAgentChecksUseExpandedCommandsAndLiveNetworkP
         ASSERT_TRUE(rejected.isValid());
         AliasManager& aliases = session->aliasManager();
         aliases.addAlias("greet", "/NOTICE $1 hello");
+        aliases.addAlias("burst", "/NOTICE #general first; /NOTICE #general second");
         const auto send = [&](const QString& text) {
             return QMetaObject::invokeMethod(session, "msgFromClient", Qt::DirectConnection,
                                              Q_ARG(BufferInfo, buffer), Q_ARG(QString, text));
@@ -602,6 +604,11 @@ TEST_F(McpLiveTransportTest, nativeAgentChecksUseExpandedCommandsAndLiveNetworkP
         EXPECT_EQ(rejected.size(), 1);
         ASSERT_TRUE(send("/join #general,#staff"));
         EXPECT_EQ(rejected.size(), 2);
+
+        QSignalSpy rateLimit(session, SIGNAL(displayStatusMsg(QString,QString)));
+        ASSERT_TRUE(rateLimit.isValid());
+        ASSERT_TRUE(send("/burst"));
+        ASSERT_EQ(rateLimit.size(), 1);
 
         auto edited = network->networkInfo();
         edited.networkName = "Renamed";
@@ -616,6 +623,28 @@ TEST_F(McpLiveTransportTest, nativeAgentChecksUseExpandedCommandsAndLiveNetworkP
     const auto stored = Core::networks(uid);
     ASSERT_EQ(stored.size(), 1);
     EXPECT_EQ(stored.front().networkName, "Renamed");
+}
+
+TEST_F(McpLiveTransportTest, reportsLiveAgentPolicyDenialsForChannelWrites)
+{
+    const auto original = Core::agentPolicy(_agentUid);
+    auto policy = original;
+    policy.allowChannelAdmin = true;
+    Core::setAgentPolicy(_agentUid, policy);
+    const auto restore = qScopeGuard([&] { Core::setAgentPolicy(_agentUid, original); });
+    auto* thread = _core->ensureSession(_agentUid, false);
+    ASSERT_NE(thread, nullptr);
+    ASSERT_TRUE(thread->invokeOnSession([](CoreSession*) {}));
+
+    const QJsonObject args{{"network_id", _netId.toInt()}, {"channel", _forbiddenBuf.bufferName()},
+                           {"topic", "New topic"}, {"reason", "Leaving"}};
+    for (const auto* tool : {"channel_part", "channel_set_topic"}) {
+        SCOPED_TRACE(tool);
+        const auto response = postRpc(302, "tools/call", {{"name", QString::fromLatin1(tool)}, {"arguments", args}}, _agentToken);
+        ASSERT_EQ(response.statusCode, 200);
+        const auto error = QJsonDocument::fromJson(response.body).object().value("error").toObject();
+        EXPECT_EQ(error.value("code").toInt(), McpDispatcher::ErrPolicyDenied);
+    }
 }
 
 static QJsonObject callTool(const McpAuthContext& auth, const QString& name, const QJsonObject& args, int id = 900)

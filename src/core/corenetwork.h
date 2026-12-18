@@ -195,6 +195,9 @@ public:
      */
     const QStringList capsRequiringConfiguration = QStringList{IrcCap::SASL};
 
+    bool userInput(const BufferInfo& bufferInfo, const QString& msg, bool fromPerform = false);
+    bool agentInputAllows(const QString& command, const QStringList& parameters);
+
 public slots:
     void setMyNick(const QString& mynick) override;
 
@@ -248,9 +251,6 @@ public slots:
      * @return True if socket closes successfully; false if error occurs or timeout reached
      */
     bool forceDisconnect(int msecs = 1000);
-
-    void userInput(const BufferInfo& bufferInfo, QString msg);
-    bool agentInputAllows(const QString& command, const QStringList& parameters);
 
     /**
      * Sends the raw (encoded) line, adding to the queue if needed, optionally with higher priority.
@@ -500,6 +500,7 @@ private slots:
     void writeToSocket(const QByteArray& data);
 
 private:
+    bool rejectAgentInput(const QString& reason);
     void showMessage(const NetworkInternalMessage& msg)
     {
         emit displayMsg(RawMessage(networkId(), msg));

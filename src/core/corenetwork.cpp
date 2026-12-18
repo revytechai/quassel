@@ -438,9 +438,9 @@ void CoreNetwork::shutdown()
     disconnectFromIrc(false, {}, false);
 }
 
-void CoreNetwork::userInput(const BufferInfo& buf, QString msg)
+bool CoreNetwork::userInput(const BufferInfo& buf, const QString& msg, bool fromPerform)
 {
-    coreSession()->processUserInput(*this, buf, msg);
+    return coreSession()->processUserInput(*this, buf, msg, fromPerform);
 }
 
 bool CoreNetwork::agentInputAllows(const QString& command, const QStringList& parameters)
@@ -449,7 +449,13 @@ bool CoreNetwork::agentInputAllows(const QString& command, const QStringList& pa
     if (!policy || policy->allowsIrcCommand(*this, command, parameters))
         return true;
 
-    emit displayStatusMsg(tr("Action denied by Agent account policy."));
+    return rejectAgentInput(tr("Action denied by Agent account policy."));
+}
+
+bool CoreNetwork::rejectAgentInput(const QString& reason)
+{
+    coreSession()->markAgentInputDenied();
+    emit displayStatusMsg(reason);
     return false;
 }
 
@@ -459,7 +465,7 @@ void CoreNetwork::putRawLine(const QByteArray& s, bool prepend)
         // Scope the policy to user input, including alias expansion. Parse
         // the exact outgoing IRC line, including the codec's output.
         if (s.contains('\r') || s.contains('\n') || s.contains('\0')) {
-            emit displayStatusMsg(tr("Action denied: Invalid characters in an IRC command."));
+            rejectAgentInput(tr("Action denied: Invalid characters in an IRC command."));
             return;
         }
 
@@ -471,7 +477,11 @@ void CoreNetwork::putRawLine(const QByteArray& s, bool prepend)
         QStringList parameters;
         for (const auto& raw : rawParameters)
             parameters.append(serverDecode(raw));
-        if (!prefix.isEmpty() || !agentInputAllows(command.toUpper(), parameters))
+        if (!prefix.isEmpty()) {
+            rejectAgentInput(tr("Action denied: Client IRC commands cannot include a source prefix."));
+            return;
+        }
+        if (!agentInputAllows(command.toUpper(), parameters) || !coreSession()->consumeAgentOutput(networkName()))
             return;
     }
 
@@ -867,7 +877,7 @@ void CoreNetwork::sendPerform()
     // send perform list
     for (const QString& line : perform()) {
         if (!line.isEmpty())
-            userInput(statusBuf, line);
+            userInput(statusBuf, line, /* fromPerform */ true);
     }
 
     // rejoin channels we've been in

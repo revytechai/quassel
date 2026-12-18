@@ -23,6 +23,7 @@
 #include <limits>
 
 #include <QRegularExpression>
+#include <QScopedValueRollback>
 
 #include "ctcpparser.h"
 #include "util.h"
@@ -35,11 +36,12 @@ CoreUserInputHandler::CoreUserInputHandler(CoreNetwork* parent)
     : CoreBasicHandler(parent)
 {}
 
-void CoreUserInputHandler::handleUserInput(const BufferInfo& bufferInfo, const QString& msg)
+void CoreUserInputHandler::handleUserInput(const BufferInfo& bufferInfo, const QString& msg, bool fromPerform)
 {
     if (msg.isEmpty())
         return;
 
+    const QScopedValueRollback performOrigin(_fromPerform, fromPerform);
     AliasManager::CommandList list = coreSession()->aliasManager().processInput(bufferInfo, msg);
 
     for (int i = 0; i < list.count(); i++) {
@@ -463,6 +465,8 @@ void CoreUserInputHandler::handleKeyx(const BufferInfo& bufferInfo, const QStrin
         return;
     }
 
+    if (!network()->agentInputAllows("NOTICE", {target}))
+        return;
     Cipher* cipher = network()->cipher(target);
     if (!cipher)  // happens when there is no CoreIrcChannel for the target
         return;
@@ -970,7 +974,7 @@ void CoreUserInputHandler::handleWait(const BufferInfo& bufferInfo, const QStrin
     if (command.isEmpty())
         return;
 
-    _delayedCommands[startTimer(delay)] = Command(bufferInfo, command);
+    _delayedCommands[startTimer(delay)] = Command(bufferInfo, command, _fromPerform);
 }
 
 void CoreUserInputHandler::handleWho(const BufferInfo& bufferInfo, const QString& msg)
@@ -1087,16 +1091,14 @@ void CoreUserInputHandler::timerEvent(QTimerEvent* event)
         QObject::timerEvent(event);
         return;
     }
-    BufferInfo bufferInfo = _delayedCommands[event->timerId()].bufferInfo;
-    QString rawCommand = _delayedCommands[event->timerId()].command;
-    _delayedCommands.remove(event->timerId());
+    const auto delayed = _delayedCommands.take(event->timerId());
     killTimer(event->timerId());
     event->accept();
 
     // the stored command might be the result of an alias expansion, so we need to split it up again
     static const QRegularExpression commandSeparator(QStringLiteral(R"(; ?)"));
-    QStringList commands = rawCommand.split(commandSeparator);
+    const auto commands = delayed.command.split(commandSeparator);
     for (const QString& command : commands) {
-        network()->userInput(bufferInfo, command);
+        network()->userInput(delayed.bufferInfo, command, delayed.fromPerform);
     }
 }
