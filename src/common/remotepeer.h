@@ -48,6 +48,7 @@ public:
     void setSignalProxy(SignalProxy* proxy) override;
 
     void setProxyLine(ProxyLine proxyLine);
+    void setMessageSizeLimit(quint32 limit);
 
     virtual QString protocolName() const = 0;
     QString description() const override;
@@ -116,4 +117,5 @@ private:
     int _heartBeatCount;
     int _lag;
     quint32 _msgSize;
+    quint32 _messageSizeLimit;
 };

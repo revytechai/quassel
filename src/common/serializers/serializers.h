@@ -20,6 +20,8 @@
 
 #pragma once
 
+#include "common-export.h"
+
 #include <QDataStream>
 #include <QHostAddress>
 #include <QTime>
@@ -84,8 +86,8 @@ QString toName(QuasselType type);
 Types::QuasselType fromName(::QByteArray& name);
 }  // namespace Types
 
-bool deserialize(QDataStream& stream, const Quassel::Features& features, QVariant& data);
-bool deserialize(QDataStream& stream, const Quassel::Features& features, QVariantList& list);
+COMMON_EXPORT bool deserialize(QDataStream& stream, const Quassel::Features& features, QVariant& data);
+COMMON_EXPORT bool deserialize(QDataStream& stream, const Quassel::Features& features, QVariantList& list);
 bool deserialize(QDataStream& stream, const Quassel::Features& features, QVariantMap& data);
 bool deserialize(QDataStream& stream, const Quassel::Features& features, QVariant& data, Types::VariantType type);
 bool deserialize(QDataStream& stream, const Quassel::Features& features, QVariant& data, Types::QuasselType type);

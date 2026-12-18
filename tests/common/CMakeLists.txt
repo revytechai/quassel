@@ -60,6 +60,8 @@ quassel_add_test(ToolBarActionProviderTest
 
 quassel_add_test(TypesTest)
 
+quassel_add_test(SerializersTest)
+
 quassel_add_test(UtilTest)
 
 quassel_add_test(BufferModelTest

@@ -1,6 +1,10 @@
 quassel_add_test(SqliteStorageTest LIBRARIES Quassel::Core Quassel::Test::Util)
 quassel_add_test(SqliteSchemaTest LIBRARIES Quassel::Core Quassel::Test::Util)
 quassel_add_test(HeadlessSyncTest LIBRARIES Quassel::Client Quassel::Core Quassel::Test::Util)
+quassel_add_test(NativeHandshakeTest LIBRARIES Quassel::Core Quassel::Test::Util)
+set_tests_properties(NativeHandshakeTest PROPERTIES
+    SKIP_REGULAR_EXPRESSION "The native handshake test requires"
+)
 quassel_add_test(ChannelSyncTest LIBRARIES Quassel::Client Quassel::UiSupport Quassel::Core Quassel::Test::Util)
 quassel_add_test(MonolithicLifecycleTest LIBRARIES Quassel::Client Quassel::Core Quassel::Test::Util)
 quassel_add_test(PostgreSqlStorageTest LIBRARIES Quassel::Core Quassel::Test::Util)

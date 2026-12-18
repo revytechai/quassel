@@ -20,6 +20,8 @@
 
 #pragma once
 
+#include <QTimer>
+
 #include "authhandler.h"
 #include "metricsserver.h"
 #include "peerfactory.h"
@@ -51,6 +53,7 @@ private:
     void startSsl();
 
     bool checkClientRegistered();
+    bool checkSecureTransport(bool encryptionEnabled);
 
 private slots:
     void onReadyRead();
@@ -72,4 +75,5 @@ private:
     bool _clientRegistered;
     quint8 _connectionFeatures;
     QVector<PeerFactory::ProtoDescriptor> _supportedProtos;
+    QTimer* _handshakeTimer;
 };
