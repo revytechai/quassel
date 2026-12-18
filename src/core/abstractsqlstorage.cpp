@@ -49,12 +49,17 @@ AbstractSqlStorage::~AbstractSqlStorage()
 }
 
 namespace {
-thread_local bool nativeLoginWorker = false;
+thread_local QDeadlineTimer loginDeadline = QDeadlineTimer::Forever;
 }
 
-void AbstractSqlStorage::markNativeLoginWorker()
+void AbstractSqlStorage::setNativeLoginDeadline(QDeadlineTimer deadline)
 {
-    nativeLoginWorker = true;
+    loginDeadline = deadline;
+}
+
+QDeadlineTimer AbstractSqlStorage::nativeLoginDeadline()
+{
+    return loginDeadline;
 }
 
 QSqlDatabase AbstractSqlStorage::logDb()
@@ -112,7 +117,7 @@ QSqlDatabase AbstractSqlStorage::addConnectionToPool(QThread* currentThread)
         db.setPassword(password());
     }
 
-    if (nativeLoginWorker) {
+    if (!loginDeadline.isForever()) {
         if (db.driverName() == "QPSQL") {
             // Bound connects, server-side queries, and unresponsive TCP
             // peers on the dedicated login connections.

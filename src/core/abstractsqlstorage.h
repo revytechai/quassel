@@ -23,6 +23,7 @@
 #include <memory>
 #include <vector>
 
+#include <QDeadlineTimer>
 #include <QHash>
 #include <QMutex>
 #include <QSqlDatabase>
@@ -81,7 +82,7 @@ public:
     };
 
     // Set only on Core's dedicated native authentication pool threads.
-    static void markNativeLoginWorker();
+    static void setNativeLoginDeadline(QDeadlineTimer deadline);
 
 public slots:
     State init(const QVariantMap& settings = QVariantMap(),
@@ -95,6 +96,7 @@ protected:
     inline void sync() override{};
 
     QSqlDatabase logDb();
+    static QDeadlineTimer nativeLoginDeadline();
 
     /**
      * Fetch an SQL query string by name and optional schema version

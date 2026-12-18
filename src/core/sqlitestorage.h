@@ -167,6 +167,7 @@ private:
     template<typename Value, typename Decode>
     QHash<QString, Value> readNetworkBufferSettings(UserId user, NetworkId networkId, const QString& queryName, Decode decode);
 
+    bool lockForAuthentication(bool write);
     inline void lockForRead() { _dbLock.lockForRead(); }
     inline void lockForWrite() { _dbLock.lockForWrite(); }
     inline void unlock() { _dbLock.unlock(); }

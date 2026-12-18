@@ -26,6 +26,7 @@
 #include <vector>
 
 #include <QDateTime>
+#include <QDeadlineTimer>
 #include <QElapsedTimer>
 #include <QFuture>
 #include <QHash>

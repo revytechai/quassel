@@ -865,8 +865,8 @@ QFuture<UserId> Core::beginNativeLogin(const QHostAddress& address, const QStrin
         promise->finish();
     };
     if (!_nativeLoginPool.tryStart([this, userName, password, deadline, finish] {
-            AbstractSqlStorage::markNativeLoginWorker();
-            const auto databaseUser = _storage->getUserId(userName);
+            AbstractSqlStorage::setNativeLoginDeadline(deadline);
+            const auto databaseUser = deadline.hasExpired() ? UserId{} : _storage->getUserId(userName);
             UserId uid;
             if (!deadline.hasExpired() && databaseUser.isValid()
                 && _storage->getUserAuthenticator(databaseUser) == "Database" && !deadline.hasExpired()) {
@@ -874,7 +874,7 @@ QFuture<UserId> Core::beginNativeLogin(const QHostAddress& address, const QStrin
             }
             if (!uid.isValid() && !deadline.hasExpired() && _authenticator->backendId() != "Database"
                 && _externalLoginPool.tryStart([this, userName, password, deadline, finish] {
-                       AbstractSqlStorage::markNativeLoginWorker();
+                       AbstractSqlStorage::setNativeLoginDeadline(deadline);
                        finish(_authenticator->validateUser(userName, password, deadline));
                    })) {
                 return;
