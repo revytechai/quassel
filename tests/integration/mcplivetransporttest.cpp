@@ -575,7 +575,6 @@ TEST_F(McpLiveTransportTest, nativeAgentChecksUseExpandedCommandsAndLiveNetworkP
     Core::setAccountType(uid, AccountType::Agent);
     AgentPolicy policy;
     policy.allowedChannels = {"#general"};
-    policy.maxMessagesPerMinute = 2;
     Core::setAgentPolicy(uid, policy);
     NetworkInfo info;
     info.networkName = "Native policy";
@@ -592,7 +591,6 @@ TEST_F(McpLiveTransportTest, nativeAgentChecksUseExpandedCommandsAndLiveNetworkP
         ASSERT_TRUE(rejected.isValid());
         AliasManager& aliases = session->aliasManager();
         aliases.addAlias("greet", "/NOTICE $1 hello");
-        aliases.addAlias("burst", "/NOTICE #general first; /NOTICE #general second");
         const auto send = [&](const QString& text) {
             return QMetaObject::invokeMethod(session, "msgFromClient", Qt::DirectConnection,
                                              Q_ARG(BufferInfo, buffer), Q_ARG(QString, text));
@@ -604,11 +602,6 @@ TEST_F(McpLiveTransportTest, nativeAgentChecksUseExpandedCommandsAndLiveNetworkP
         EXPECT_EQ(rejected.size(), 1);
         ASSERT_TRUE(send("/join #general,#staff"));
         EXPECT_EQ(rejected.size(), 2);
-
-        QSignalSpy rateLimit(session, SIGNAL(displayStatusMsg(QString,QString)));
-        ASSERT_TRUE(rateLimit.isValid());
-        ASSERT_TRUE(send("/burst"));
-        ASSERT_EQ(rateLimit.size(), 1);
 
         auto edited = network->networkInfo();
         edited.networkName = "Renamed";
@@ -623,6 +616,16 @@ TEST_F(McpLiveTransportTest, nativeAgentChecksUseExpandedCommandsAndLiveNetworkP
     const auto stored = Core::networks(uid);
     ASSERT_EQ(stored.size(), 1);
     EXPECT_EQ(stored.front().networkName, "Renamed");
+
+    policy.maxMessagesPerMinute = 1;
+    Core::setAgentPolicy(uid, policy);
+    const auto token = setupTestToken(uid, "tok-native-policy", "Native policy test", static_cast<uint32_t>(McpTokenScope::Write));
+    _core->mcpTokenIndex()->reloadUser(uid);
+    const QJsonObject args{{"buffer_id", buffer.bufferId().toInt()}, {"text", "hello"}};
+    const auto response = postRpc(303, "tools/call", {{"name", "message_send"}, {"arguments", args}}, token);
+    ASSERT_EQ(response.statusCode, 200);
+    const auto error = QJsonDocument::fromJson(response.body).object().value("error").toObject();
+    EXPECT_EQ(error.value("code").toInt(), McpDispatcher::ErrPolicyDenied);
 }
 
 TEST_F(McpLiveTransportTest, reportsLiveAgentPolicyDenialsForChannelWrites)

@@ -76,10 +76,9 @@ public:
     CoreNetwork* network(NetworkId) const;
     CoreIdentity* identity(IdentityId) const;
     bool canModifyNetworks() const;
-    bool processUserInput(CoreNetwork& network, const BufferInfo& bufferInfo, const QString& input, bool fromPerform);
+    bool processUserInput(CoreNetwork& network, const BufferInfo& bufferInfo, const QString& input);
     const AgentPolicy* activeAgentInputPolicy() const;
     void markAgentInputDenied();
-    bool consumeAgentOutput(const QString& networkName);
 
     /**
      * Returns the optionally strict-compliant ident for the given user identity

@@ -438,9 +438,9 @@ void CoreNetwork::shutdown()
     disconnectFromIrc(false, {}, false);
 }
 
-bool CoreNetwork::userInput(const BufferInfo& buf, const QString& msg, bool fromPerform)
+bool CoreNetwork::userInput(const BufferInfo& buf, const QString& msg)
 {
-    return coreSession()->processUserInput(*this, buf, msg, fromPerform);
+    return coreSession()->processUserInput(*this, buf, msg);
 }
 
 bool CoreNetwork::agentInputAllows(const QString& command, const QStringList& parameters)
@@ -481,7 +481,7 @@ void CoreNetwork::putRawLine(const QByteArray& s, bool prepend)
             rejectAgentInput(tr("Action denied: Client IRC commands cannot include a source prefix."));
             return;
         }
-        if (!agentInputAllows(command.toUpper(), parameters) || !coreSession()->consumeAgentOutput(networkName()))
+        if (!agentInputAllows(command.toUpper(), parameters))
             return;
     }
 
@@ -874,10 +874,11 @@ void CoreNetwork::sendPerform()
         }
     }
 
-    // send perform list
+    // Saved commands can expand client-writable aliases and use the same
+    // live authorization as other user input.
     for (const QString& line : perform()) {
         if (!line.isEmpty())
-            userInput(statusBuf, line, /* fromPerform */ true);
+            userInput(statusBuf, line);
     }
 
     // rejoin channels we've been in

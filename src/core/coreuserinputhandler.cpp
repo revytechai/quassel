@@ -23,7 +23,6 @@
 #include <limits>
 
 #include <QRegularExpression>
-#include <QScopedValueRollback>
 
 #include "ctcpparser.h"
 #include "util.h"
@@ -36,17 +35,27 @@ CoreUserInputHandler::CoreUserInputHandler(CoreNetwork* parent)
     : CoreBasicHandler(parent)
 {}
 
-void CoreUserInputHandler::handleUserInput(const BufferInfo& bufferInfo, const QString& msg, bool fromPerform)
+void CoreUserInputHandler::handleUserInput(const BufferInfo& bufferInfo, const QString& msg)
 {
     if (msg.isEmpty())
         return;
 
-    const QScopedValueRollback performOrigin(_fromPerform, fromPerform);
     AliasManager::CommandList list = coreSession()->aliasManager().processInput(bufferInfo, msg);
 
     for (int i = 0; i < list.count(); i++) {
         QString cmd = list.at(i).second.section(' ', 0, 0).remove(0, 1).toUpper();
         QString payload = list.at(i).second.section(' ', 1);
+        if (coreSession()->activeAgentInputPolicy()) {
+            // Only handlers that split each message into a separate IRC
+            // command can accept multi-line input. Reject other control
+            // separators before a handler changes any local state.
+            const QString& expanded = list.at(i).second;
+            const bool splitsLines = cmd == "SAY" || cmd == "ME" || cmd == "NOTICE" || cmd == "QUERY";
+            if (expanded.contains(QChar::Null) || expanded.contains('\r') || (!splitsLines && expanded.contains('\n'))) {
+                network()->rejectAgentInput(tr("Action denied: Invalid characters in an IRC command."));
+                continue;
+            }
+        }
         handle(cmd, Q_ARG(BufferInfo, list.at(i).first), Q_ARG(QString, payload));
     }
 }
@@ -974,7 +983,7 @@ void CoreUserInputHandler::handleWait(const BufferInfo& bufferInfo, const QStrin
     if (command.isEmpty())
         return;
 
-    _delayedCommands[startTimer(delay)] = Command(bufferInfo, command, _fromPerform);
+    _delayedCommands[startTimer(delay)] = Command(bufferInfo, command);
 }
 
 void CoreUserInputHandler::handleWho(const BufferInfo& bufferInfo, const QString& msg)
@@ -1099,6 +1108,6 @@ void CoreUserInputHandler::timerEvent(QTimerEvent* event)
     static const QRegularExpression commandSeparator(QStringLiteral(R"(; ?)"));
     const auto commands = delayed.command.split(commandSeparator);
     for (const QString& command : commands) {
-        network()->userInput(delayed.bufferInfo, command, delayed.fromPerform);
+        network()->userInput(delayed.bufferInfo, command);
     }
 }

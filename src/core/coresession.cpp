@@ -321,30 +321,41 @@ void CoreSession::setBufferCipher(NetworkId id, const QString& bufferName, const
 struct CoreSession::AgentInput
 {
     AgentPolicy policy;
-    bool fromPerform;
     bool denied{false};
 };
 
-bool CoreSession::processUserInput(CoreNetwork& network, const BufferInfo& bufferInfo, const QString& input, bool fromPerform)
+bool CoreSession::processUserInput(CoreNetwork& network, const BufferInfo& bufferInfo, const QString& input)
 {
     if (Core::accountType(user()) != AccountType::Agent) {
-        network.userInputHandler()->handleUserInput(bufferInfo, input, fromPerform);
+        network.userInputHandler()->handleUserInput(bufferInfo, input);
         return true;
     }
 
-    AgentInput context{Core::agentPolicy(user()), fromPerform};
-    if (context.policy.readOnly && !fromPerform) {
+    AgentInput context{Core::agentPolicy(user())};
+    if (context.policy.readOnly) {
         emit displayStatusMsg(network.networkName(), tr("Action denied: Agent account is configured as read-only."));
         return false;
     }
 
-    // Saved on-connect automation is separate from live writes. Its targets
-    // and operations still have to satisfy the current Agent policy.
-    context.policy.readOnly = false;
+    // Admit the request before any handler changes local state. Destination
+    // and operation checks still apply to all commands the request emits.
+    const auto limit = context.policy.maxMessagesPerMinute;
+    if (limit > 0) {
+        const qint64 now = QDateTime::currentMSecsSinceEpoch();
+        while (!_agentMsgTimestampsMs.isEmpty() && (now - _agentMsgTimestampsMs.head()) > 60000)
+            _agentMsgTimestampsMs.dequeue();
+        if (_agentMsgTimestampsMs.size() >= limit) {
+            emit displayStatusMsg(network.networkName(),
+                                  tr("Action denied: Outbound message rate limit (%1 msgs/min) exceeded.").arg(limit));
+            return false;
+        }
+        _agentMsgTimestampsMs.enqueue(now);
+    }
+
     // Aliases and cross-network commands can send through other networks in
     // this session. Keep the policy in scope until their synchronous work ends.
     const QScopedValueRollback inputScope(_agentInput, &context);
-    network.userInputHandler()->handleUserInput(bufferInfo, input, fromPerform);
+    network.userInputHandler()->handleUserInput(bufferInfo, input);
     return !context.denied;
 }
 
@@ -357,25 +368,6 @@ void CoreSession::markAgentInputDenied()
 {
     if (_agentInput)
         _agentInput->denied = true;
-}
-
-bool CoreSession::consumeAgentOutput(const QString& networkName)
-{
-    if (!_agentInput || _agentInput->fromPerform || _agentInput->policy.maxMessagesPerMinute <= 0)
-        return true;
-
-    const auto limit = _agentInput->policy.maxMessagesPerMinute;
-    const qint64 now = QDateTime::currentMSecsSinceEpoch();
-    while (!_agentMsgTimestampsMs.isEmpty() && (now - _agentMsgTimestampsMs.head()) > 60000)
-        _agentMsgTimestampsMs.dequeue();
-
-    if (_agentMsgTimestampsMs.size() >= limit) {
-        markAgentInputDenied();
-        emit displayStatusMsg(networkName, tr("Action denied: Outbound message rate limit (%1 msgs/min) exceeded.").arg(limit));
-        return false;
-    }
-    _agentMsgTimestampsMs.enqueue(now);
-    return true;
 }
 
 // FIXME switch to BufferId

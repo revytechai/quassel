@@ -1412,17 +1412,17 @@ QJsonObject McpDispatcher::executeTool(const McpAuthContext& auth,
             return makeError(id, ErrInternalError, "Could not start session.");
         }
 
-        bool dispatched = false;
+        std::optional<bool> dispatched;
         st->invokeOnSession([bufInfo, text, &dispatched](CoreSession* sess) {
-            if (sess) {
-                // Prepend /say so text with leading / is never executed as an IRC command
-                sess->msgFromClient(bufInfo, QStringLiteral("/say ") + text);
-                dispatched = true;
+            if (auto* network = sess ? sess->network(bufInfo.networkId()) : nullptr) {
+                dispatched = network->userInput(bufInfo, QStringLiteral("/say ") + text);
             }
         });
-
         if (!dispatched) {
             return makeError(id, ErrInternalError, "Failed to dispatch message to session.");
+        }
+        if (!*dispatched) {
+            return makeError(id, ErrPolicyDenied, "Policy Denied: The IRC command was refused by the live Agent policy.");
         }
 
         QJsonObject res;
@@ -1469,16 +1469,18 @@ QJsonObject McpDispatcher::executeTool(const McpAuthContext& auth,
             return makeError(id, ErrInternalError, "Could not start session.");
         }
 
-        bool dispatched = false;
+        std::optional<bool> dispatched;
         st->invokeOnSession([bufInfo, text, &dispatched](CoreSession* sess) {
-            if (sess) {
-                sess->msgFromClient(bufInfo, QStringLiteral("/say ") + text);
-                dispatched = true;
+            if (auto* network = sess ? sess->network(bufInfo.networkId()) : nullptr) {
+                // Treat the text literally, including a leading slash.
+                dispatched = network->userInput(bufInfo, QStringLiteral("/say ") + text);
             }
         });
-
         if (!dispatched) {
             return makeError(id, ErrInternalError, "Failed to dispatch query message to session.");
+        }
+        if (!*dispatched) {
+            return makeError(id, ErrPolicyDenied, "Policy Denied: The IRC command was refused by the live Agent policy.");
         }
 
         QJsonObject res;

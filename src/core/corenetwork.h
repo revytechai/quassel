@@ -195,8 +195,9 @@ public:
      */
     const QStringList capsRequiringConfiguration = QStringList{IrcCap::SASL};
 
-    bool userInput(const BufferInfo& bufferInfo, const QString& msg, bool fromPerform = false);
+    bool userInput(const BufferInfo& bufferInfo, const QString& msg);
     bool agentInputAllows(const QString& command, const QStringList& parameters);
+    bool rejectAgentInput(const QString& reason);
 
 public slots:
     void setMyNick(const QString& mynick) override;
@@ -500,7 +501,6 @@ private slots:
     void writeToSocket(const QByteArray& data);
 
 private:
-    bool rejectAgentInput(const QString& reason);
     void showMessage(const NetworkInternalMessage& msg)
     {
         emit displayMsg(RawMessage(networkId(), msg));

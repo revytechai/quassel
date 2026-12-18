@@ -36,7 +36,7 @@ public:
     CoreUserInputHandler(CoreNetwork* parent = nullptr);
     inline CoreNetwork* coreNetwork() const { return qobject_cast<CoreNetwork*>(parent()); }
 
-    void handleUserInput(const BufferInfo& bufferInfo, const QString& text, bool fromPerform);
+    void handleUserInput(const BufferInfo& bufferInfo, const QString& text);
     int lastParamOverrun(const QString& cmd, const QList<QByteArray>& params);
 
 public slots:
@@ -132,15 +132,12 @@ private:
     {
         BufferInfo bufferInfo;
         QString command;
-        bool fromPerform{false};
-        Command(BufferInfo info, QString command, bool fromPerform)
+        Command(BufferInfo info, QString command)
             : bufferInfo(std::move(info))
             , command(std::move(command))
-            , fromPerform(fromPerform)
         {}
         Command() = default;
     };
 
     QHash<int, Command> _delayedCommands;
-    bool _fromPerform{false};
 };
