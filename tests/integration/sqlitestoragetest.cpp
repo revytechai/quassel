@@ -29,6 +29,7 @@
 #include <QUuid>
 
 #include "core.h"
+#include "buffermetadataownership.h"
 #include "networkencodingchecks.h"
 #include "integrationtestsupport.h"
 
@@ -97,6 +98,14 @@ TEST_F(SqliteStorageTest, removesConnectionWhenWorkerFinishes)
     ASSERT_TRUE(userId.isValid());
     ASSERT_EQ(workerConnections.size(), 1);
     EXPECT_FALSE(QSqlDatabase::contains(workerConnections.first()));
+}
+
+TEST_F(SqliteStorageTest, restrictsBufferMetadataToTheOwner)
+{
+    const auto owner = Core::addUser("metadata-owner-" + QUuid::createUuid().toString(QUuid::Id128),
+                                     QUuid::createUuid().toString(QUuid::Id128));
+    ASSERT_TRUE(owner.isValid());
+    expectBufferMetadataOwnership(owner);
 }
 
 TEST_F(SqliteStorageTest, failureLogsKeepQueryTagAndCodeWithoutValues)

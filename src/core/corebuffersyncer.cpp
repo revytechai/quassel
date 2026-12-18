@@ -66,9 +66,13 @@ CoreBufferSyncer::CoreBufferSyncer(CoreSession* parent)
 
 void CoreBufferSyncer::requestSetLastSeenMsg(BufferId buffer, const MsgId& msgId)
 {
+    const auto user = _coreSession->user();
+    if (!Core::getBufferInfo(user, buffer).isValid())
+        return;
+
     if (setLastSeenMsg(buffer, msgId)) {
-        int activity = Core::bufferActivity(buffer, msgId);
-        int highlightCount = Core::highlightCount(buffer, msgId);
+        int activity = Core::bufferActivity(user, buffer, msgId);
+        int highlightCount = Core::highlightCount(user, buffer, msgId);
 
         setBufferActivity(buffer, activity);
         setHighlightCount(buffer, highlightCount);

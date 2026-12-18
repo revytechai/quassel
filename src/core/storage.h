@@ -440,7 +440,7 @@ public:
      * \param bufferId The buffer
      * \param lastSeenMsgId     The last seen message
      */
-    virtual Message::Types bufferActivity(BufferId bufferId, MsgId lastSeenMsgId) = 0;
+    virtual Message::Types bufferActivity(UserId user, BufferId bufferId, MsgId lastSeenMsgId) = 0;
 
     //! Get a hash of buffers with their ciphers for a given network
     /** The keys are channel names and values are ciphers (possibly empty)
@@ -486,7 +486,7 @@ public:
      * \param bufferId The buffer
      * \param lastSeenMsgId     The last seen message
      */
-    virtual int highlightCount(BufferId bufferId, MsgId lastSeenMsgId) = 0;
+    virtual int highlightCount(UserId user, BufferId bufferId, MsgId lastSeenMsgId) = 0;
 
     /* Message handling */
 

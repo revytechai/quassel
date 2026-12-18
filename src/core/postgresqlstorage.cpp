@@ -1359,10 +1359,11 @@ QHash<BufferId, Message::Types> PostgreSqlStorage::bufferActivities(UserId user)
     return readBufferValues<Message::Types>(user, "select_buffer_bufferactivities");
 }
 
-Message::Types PostgreSqlStorage::bufferActivity(BufferId bufferId, MsgId lastSeenMsgId)
+Message::Types PostgreSqlStorage::bufferActivity(UserId user, BufferId bufferId, MsgId lastSeenMsgId)
 {
     QSqlQuery query(logDb());
     query.prepare(queryString("select_buffer_bufferactivity"));
+    query.bindValue(":userid", user.toInt());
     query.bindValue(":bufferid", bufferId.toInt());
     query.bindValue(":lastseenmsgid", lastSeenMsgId.toQint64());
     safeExec(query);
@@ -1422,10 +1423,11 @@ QHash<BufferId, int> PostgreSqlStorage::highlightCounts(UserId user)
     return readBufferValues<int>(user, "select_buffer_highlightcounts");
 }
 
-int PostgreSqlStorage::highlightCount(BufferId bufferId, MsgId lastSeenMsgId)
+int PostgreSqlStorage::highlightCount(UserId user, BufferId bufferId, MsgId lastSeenMsgId)
 {
     QSqlQuery query(logDb());
     query.prepare(queryString("select_buffer_highlightcount"));
+    query.bindValue(":userid", user.toInt());
     query.bindValue(":bufferid", bufferId.toInt());
     query.bindValue(":lastseenmsgid", lastSeenMsgId.toQint64());
     safeExec(query);

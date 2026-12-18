@@ -32,6 +32,7 @@
 #include "corenetworkconfig.h"
 #include "coresession.h"
 #include "coreuserinputhandler.h"
+#include "ircdecoder.h"
 #include "ircencoder.h"
 #include "irccap.h"
 #include "irctag.h"
@@ -437,13 +438,53 @@ void CoreNetwork::shutdown()
     disconnectFromIrc(false, {}, false);
 }
 
-void CoreNetwork::userInput(const BufferInfo& buf, QString msg)
+bool CoreNetwork::userInput(const BufferInfo& buf, const QString& msg)
 {
-    userInputHandler()->handleUserInput(buf, msg);
+    return coreSession()->processUserInput(*this, buf, msg);
+}
+
+bool CoreNetwork::agentInputAllows(const QString& command, const QStringList& parameters)
+{
+    const auto* policy = coreSession()->activeAgentInputPolicy();
+    if (!policy || policy->allowsIrcCommand(*this, command, parameters))
+        return true;
+
+    return rejectAgentInput(tr("Action denied by Agent account policy."));
+}
+
+bool CoreNetwork::rejectAgentInput(const QString& reason)
+{
+    coreSession()->markAgentInputDenied();
+    emit displayStatusMsg(reason);
+    return false;
 }
 
 void CoreNetwork::putRawLine(const QByteArray& s, bool prepend)
 {
+    if (coreSession()->activeAgentInputPolicy()) {
+        // Scope the policy to user input, including alias expansion. Parse
+        // the exact outgoing IRC line, including the codec's output.
+        if (s.contains('\r') || s.contains('\n') || s.contains('\0')) {
+            rejectAgentInput(tr("Action denied: Invalid characters in an IRC command."));
+            return;
+        }
+
+        QHash<IrcTagKey, QString> tags;
+        QString prefix;
+        QString command;
+        QList<QByteArray> rawParameters;
+        IrcDecoder::parseMessage([](const QByteArray& value) { return QString::fromLatin1(value); }, s, tags, prefix, command, rawParameters);
+        QStringList parameters;
+        for (const auto& raw : rawParameters)
+            parameters.append(serverDecode(raw));
+        if (!prefix.isEmpty()) {
+            rejectAgentInput(tr("Action denied: Client IRC commands cannot include a source prefix."));
+            return;
+        }
+        if (!agentInputAllows(command.toUpper(), parameters))
+            return;
+    }
+
     if (_tokenBucket > 0 || (_skipMessageRates && _msgQueue.isEmpty())) {
         // If there's tokens remaining, ...
         // Or rate limits don't apply AND no messages are in queue (to prevent out-of-order), ...
@@ -833,7 +874,8 @@ void CoreNetwork::sendPerform()
         }
     }
 
-    // send perform list
+    // Saved commands can expand client-writable aliases and use the same
+    // live authorization as other user input.
     for (const QString& line : perform()) {
         if (!line.isEmpty())
             userInput(statusBuf, line);
@@ -1731,9 +1773,17 @@ void CoreNetwork::requestDisconnect() const
 
 void CoreNetwork::requestSetNetworkInfo(const NetworkInfo& info)
 {
+    const auto user = coreSession()->user();
+    if (!coreSession()->canModifyNetworks()) {
+        qWarning() << "Agent not permitted to update network:" << user;
+        return;
+    }
+
+    if (info.networkId != networkId() || !Core::updateNetwork(user, info))
+        return;
+
     Network::Server currentServer = usedServer();
     setNetworkInfo(info);
-    Core::updateNetwork(coreSession()->user(), info);
 
     // the order of the servers might have changed,
     // so we try to find the previously used server

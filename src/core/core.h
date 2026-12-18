@@ -650,9 +650,9 @@ public:
      * \param bufferId The buffer
      * \param lastSeenMsgId     The last seen message
      */
-    static inline Message::Types bufferActivity(BufferId bufferId, MsgId lastSeenMsgId)
+    static inline Message::Types bufferActivity(UserId user, BufferId bufferId, MsgId lastSeenMsgId)
     {
-        return instance()->_storage->bufferActivity(bufferId, lastSeenMsgId);
+        return instance()->_storage->bufferActivity(user, bufferId, lastSeenMsgId);
     }
 
     //! Update the highlight count for a Buffer
@@ -682,9 +682,9 @@ public:
      * \param bufferId The buffer
      * \param lastSeenMsgId     The last seen message
      */
-    static inline int highlightCount(BufferId bufferId, MsgId lastSeenMsgId)
+    static inline int highlightCount(UserId user, BufferId bufferId, MsgId lastSeenMsgId)
     {
-        return instance()->_storage->highlightCount(bufferId, lastSeenMsgId);
+        return instance()->_storage->highlightCount(user, bufferId, lastSeenMsgId);
     }
 
     static inline QDateTime startTime() { return instance()->_startTime; }

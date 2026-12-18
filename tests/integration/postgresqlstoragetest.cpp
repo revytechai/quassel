@@ -36,6 +36,7 @@
 #include <QTemporaryDir>
 
 #include "core.h"
+#include "buffermetadataownership.h"
 #include "integrationtestsupport.h"
 #include "networkencodingchecks.h"
 
@@ -247,6 +248,7 @@ TEST_F(PostgreSqlStorageTest, setupInitAndValidateUser)
                   Core::getUserSetting(userId, "integration/test-setting").toString());
 
         expectNetworkEncodingRoundTrip(userId);
+        expectBufferMetadataOwnership(userId);
     }
 
     QCoreApplication::processEvents();

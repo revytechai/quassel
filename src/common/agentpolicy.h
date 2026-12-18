@@ -28,6 +28,8 @@
 #include <QStringList>
 #include <QVariantMap>
 
+class Network;
+
 enum class AccountType : uint8_t
 {
     Human = 0,
@@ -45,6 +47,7 @@ struct COMMON_EXPORT AgentPolicy
     int maxMessagesPerMinute{20};
 
     bool isChannelAllowed(const QString& networkName, const QString& channelName) const;
+    bool allowsIrcCommand(const Network& network, const QString& command, const QStringList& parameters) const;
 
     QVariantMap toVariantMap() const;
     static AgentPolicy fromVariantMap(const QVariantMap& map);

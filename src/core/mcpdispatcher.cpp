@@ -20,6 +20,8 @@
 
 #include "mcpdispatcher.h"
 
+#include <optional>
+
 #include <QJsonDocument>
 #include <QMutexLocker>
 #include <QSet>
@@ -595,6 +597,21 @@ QJsonObject McpDispatcher::executeTool(const McpAuthContext& auth,
 
     const bool isAgent = (Core::accountType(effectiveUserId) == AccountType::Agent);
     const AgentPolicy policy = Core::agentPolicy(effectiveUserId);
+
+    // Read-only Agents can call only the known read tools, including their
+    // compatibility aliases. New tools need an explicit read classification.
+    static const QSet<QString> readTools{
+        "session_list", "session_info", "session_get_state", "network_list", "network_info",
+        "channel_list", "channel_info", "channel_users", "backlog_fetch", "backlog_get",
+        "buffer_list", "buffer_activity", "buffer_activity_get", "user_list",
+        "agent_policy_get", "get_playbook", "identity_list",
+    };
+    if (!readTools.contains(toolName)
+        && ((isAgent && policy.readOnly)
+            || (auth.userId != effectiveUserId && Core::accountType(auth.userId) == AccountType::Agent
+                && Core::agentPolicy(auth.userId).readOnly))) {
+        return makeError(id, ErrPolicyDenied, "Policy Denied: Account is configured in read-only mode.");
+    }
 
     // ==========================================
     // 1. session_list (Admin)
@@ -1202,9 +1219,6 @@ QJsonObject McpDispatcher::executeTool(const McpAuthContext& auth,
         }
 
         if (isAgent) {
-            if (policy.readOnly) {
-                return makeError(id, ErrPolicyDenied, "Policy Denied: Account is configured in read-only mode.");
-            }
             QString netName;
             const auto nets = Core::networks(effectiveUserId);
             for (const auto& n : nets) {
@@ -1223,19 +1237,21 @@ QJsonObject McpDispatcher::executeTool(const McpAuthContext& auth,
             return makeError(id, ErrInternalError, "Could not start session.");
         }
 
-        bool dispatched = false;
+        std::optional<bool> dispatched;
         st->invokeOnSession([netId, chanName, key, &dispatched](CoreSession* sess) {
             CoreNetwork* cn = sess ? sess->network(netId) : nullptr;
             if (cn) {
                 BufferInfo statusBuf = Core::bufferInfo(sess->user(), netId, BufferInfo::StatusBuffer);
                 const QString joinCmd = key.isEmpty() ? QStringLiteral("/join %1").arg(chanName) : QStringLiteral("/join %1 %2").arg(chanName, key);
-                cn->userInput(statusBuf, joinCmd);
-                dispatched = true;
+                dispatched = cn->userInput(statusBuf, joinCmd);
             }
         });
 
         if (!dispatched) {
             return makeError(id, ErrInvalidParams, QString("Network ID %1 is not active.").arg(netId.toInt()));
+        }
+        if (!*dispatched) {
+            return makeError(id, ErrPolicyDenied, "Policy Denied: The IRC command was refused by the live Agent policy.");
         }
 
         QJsonObject res;
@@ -1263,28 +1279,27 @@ QJsonObject McpDispatcher::executeTool(const McpAuthContext& auth,
         if (chanName.isEmpty()) {
             return makeError(id, ErrInvalidParams, "Invalid params: 'channel' cannot be empty.");
         }
-        if (isAgent && policy.readOnly) {
-            return makeError(id, ErrPolicyDenied, "Policy Denied: Account is configured in read-only mode.");
-        }
 
         SessionThread* st = activeSession(effectiveUserId);
         if (!st) {
             return makeError(id, ErrInvalidRequest, "Session is not active.");
         }
 
-        bool dispatched = false;
+        std::optional<bool> dispatched;
         st->invokeOnSession([netId, chanName, reason, &dispatched](CoreSession* sess) {
             CoreNetwork* cn = sess ? sess->network(netId) : nullptr;
             if (cn) {
                 BufferInfo chanBuf = Core::bufferInfo(sess->user(), netId, BufferInfo::ChannelBuffer, chanName, false);
                 const QString partCmd = reason.isEmpty() ? QStringLiteral("/part %1").arg(chanName) : QStringLiteral("/part %1 %2").arg(chanName, reason);
-                cn->userInput(chanBuf, partCmd);
-                dispatched = true;
+                dispatched = cn->userInput(chanBuf, partCmd);
             }
         });
 
         if (!dispatched) {
             return makeError(id, ErrInvalidParams, QString("Network ID %1 is not active.").arg(netId.toInt()));
+        }
+        if (!*dispatched) {
+            return makeError(id, ErrPolicyDenied, "Policy Denied: The IRC command was refused by the live Agent policy.");
         }
 
         QJsonObject res;
@@ -1314,9 +1329,6 @@ QJsonObject McpDispatcher::executeTool(const McpAuthContext& auth,
         }
 
         if (isAgent) {
-            if (policy.readOnly) {
-                return makeError(id, ErrPolicyDenied, "Policy Denied: Account is configured in read-only mode.");
-            }
             if (!policy.allowChannelAdmin) {
                 return makeError(id, ErrPolicyDenied, "Policy Denied: Channel administration is not permitted by agent policy.");
             }
@@ -1327,18 +1339,20 @@ QJsonObject McpDispatcher::executeTool(const McpAuthContext& auth,
             return makeError(id, ErrInvalidRequest, "Session is not active.");
         }
 
-        bool dispatched = false;
+        std::optional<bool> dispatched;
         st->invokeOnSession([netId, chanName, topic, &dispatched](CoreSession* sess) {
             CoreNetwork* cn = sess ? sess->network(netId) : nullptr;
             if (cn) {
                 BufferInfo chanBuf = Core::bufferInfo(sess->user(), netId, BufferInfo::ChannelBuffer, chanName, false);
-                cn->userInput(chanBuf, QStringLiteral("/topic %1 %2").arg(chanName, topic));
-                dispatched = true;
+                dispatched = cn->userInput(chanBuf, QStringLiteral("/topic %1 %2").arg(chanName, topic));
             }
         });
 
         if (!dispatched) {
             return makeError(id, ErrInvalidParams, QString("Network ID %1 is not active.").arg(netId.toInt()));
+        }
+        if (!*dispatched) {
+            return makeError(id, ErrPolicyDenied, "Policy Denied: The IRC command was refused by the live Agent policy.");
         }
 
         QJsonObject res;
@@ -1372,9 +1386,6 @@ QJsonObject McpDispatcher::executeTool(const McpAuthContext& auth,
         }
 
         if (isAgent) {
-            if (policy.readOnly) {
-                return makeError(id, ErrPolicyDenied, "Policy Denied: Account is configured in read-only mode.");
-            }
             if (bufInfo.type() == BufferInfo::QueryBuffer && !policy.allowPrivateMessages) {
                 return makeError(id, ErrPolicyDenied, "Policy Denied: Private messages are not permitted by agent policy.");
             }
@@ -1401,17 +1412,17 @@ QJsonObject McpDispatcher::executeTool(const McpAuthContext& auth,
             return makeError(id, ErrInternalError, "Could not start session.");
         }
 
-        bool dispatched = false;
+        std::optional<bool> dispatched;
         st->invokeOnSession([bufInfo, text, &dispatched](CoreSession* sess) {
-            if (sess) {
-                // Prepend /say so text with leading / is never executed as an IRC command
-                sess->msgFromClient(bufInfo, QStringLiteral("/say ") + text);
-                dispatched = true;
+            if (auto* network = sess ? sess->network(bufInfo.networkId()) : nullptr) {
+                dispatched = network->userInput(bufInfo, QStringLiteral("/say ") + text);
             }
         });
-
         if (!dispatched) {
             return makeError(id, ErrInternalError, "Failed to dispatch message to session.");
+        }
+        if (!*dispatched) {
+            return makeError(id, ErrPolicyDenied, "Policy Denied: The IRC command was refused by the live Agent policy.");
         }
 
         QJsonObject res;
@@ -1440,9 +1451,6 @@ QJsonObject McpDispatcher::executeTool(const McpAuthContext& auth,
         }
 
         if (isAgent) {
-            if (policy.readOnly) {
-                return makeError(id, ErrPolicyDenied, "Policy Denied: Account is configured in read-only mode.");
-            }
             if (!policy.allowPrivateMessages) {
                 return makeError(id, ErrPolicyDenied, "Policy Denied: Private messages are not permitted by agent policy.");
             }
@@ -1461,16 +1469,18 @@ QJsonObject McpDispatcher::executeTool(const McpAuthContext& auth,
             return makeError(id, ErrInternalError, "Could not start session.");
         }
 
-        bool dispatched = false;
+        std::optional<bool> dispatched;
         st->invokeOnSession([bufInfo, text, &dispatched](CoreSession* sess) {
-            if (sess) {
-                sess->msgFromClient(bufInfo, QStringLiteral("/say ") + text);
-                dispatched = true;
+            if (auto* network = sess ? sess->network(bufInfo.networkId()) : nullptr) {
+                // Treat the text literally, including a leading slash.
+                dispatched = network->userInput(bufInfo, QStringLiteral("/say ") + text);
             }
         });
-
         if (!dispatched) {
             return makeError(id, ErrInternalError, "Failed to dispatch query message to session.");
+        }
+        if (!*dispatched) {
+            return makeError(id, ErrPolicyDenied, "Policy Denied: The IRC command was refused by the live Agent policy.");
         }
 
         QJsonObject res;

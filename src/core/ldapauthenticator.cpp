@@ -28,6 +28,8 @@
 
 #include "ldapauthenticator.h"
 
+#include <QUrl>
+
 #include "ldapescaper.h"
 #include "network.h"
 #include "quassel.h"
@@ -81,7 +83,7 @@ QVariantList LdapAuthenticator::setupData() const
 {
     // The parameters needed for LDAP.
     QVariantList data;
-    data << "Hostname" << tr("Hostname") << QString{"ldap://localhost"} << "Port" << tr("Port") << DEFAULT_LDAP_PORT << "BindDN"
+    data << "Hostname" << tr("LDAP URL (StartTLS or LDAPS)") << QString{"ldap://localhost"} << "Port" << tr("Port") << DEFAULT_LDAP_PORT << "BindDN"
          << tr("Bind DN") << QString{} << "BindPassword" << tr("Bind Password") << QString{} << "BaseDN" << tr("Base DN") << QString{}
          << "Filter" << tr("Filter") << QString{} << "UidAttribute" << tr("UID Attribute") << QString{"uid"};
     return data;
@@ -163,33 +165,59 @@ Authenticator::State LdapAuthenticator::init(const QVariantMap& settings, const 
 // Method based on abustany LDAP quassel patch.
 bool LdapAuthenticator::ldapConnect()
 {
-    if (_connection != nullptr) {
-        ldapDisconnect();
+    ldapDisconnect();
+
+    // Configuration names one LDAP host, with its port and search base in
+    // separate fields. Do not accept alternate transports or URL lists.
+    QUrl endpoint(_hostName, QUrl::StrictMode);
+    const bool startTls = endpoint.scheme() == "ldap";
+    if (!endpoint.isValid() || endpoint.host().isEmpty() || (!startTls && endpoint.scheme() != "ldaps")
+        || endpoint.authority().contains('@') || endpoint.port() != -1
+        || (!endpoint.path().isEmpty() && endpoint.path() != "/") || endpoint.hasQuery() || endpoint.hasFragment()
+        || _port <= 0 || _port > 65535) {
+        qWarning() << "Invalid LDAP endpoint; configure a single ldap:// or ldaps:// host and a separate port";
+        return false;
     }
-
-    int res, v = LDAP_VERSION3;
-
-    QString serverURI;
-    QByteArray serverURIArray;
-
-    // Convert info to hostname:port.
-    serverURI = _hostName + ":" + QString::number(_port);
-    serverURIArray = serverURI.toLocal8Bit();
-    res = ldap_initialize(&_connection, serverURIArray);
-
-    qInfo() << "LDAP: Connecting to" << serverURI;
-
+    endpoint.setPort(_port);
+    const auto serverUri = endpoint.toEncoded();
+    const int res = ldap_initialize(&_connection, serverUri.constData());
     if (res != LDAP_SUCCESS) {
-        qWarning() << "Could not connect to LDAP server:" << ldap_err2string(res);
+        qWarning() << "Could not initialize LDAP connection:" << ldap_err2string(res);
+        ldapDisconnect();
         return false;
     }
 
-    res = ldap_set_option(_connection, LDAP_OPT_PROTOCOL_VERSION, (void*)&v);
+    const int version = LDAP_VERSION3;
+    const int requireCertificate = LDAP_OPT_X_TLS_DEMAND;
+    const int clientContext = 0;
+    const timeval timeout{10, 0};
+    // Do not follow referrals to endpoints outside this TLS configuration.
+    if (ldap_set_option(_connection, LDAP_OPT_PROTOCOL_VERSION, &version) != LDAP_OPT_SUCCESS
+        || ldap_set_option(_connection, LDAP_OPT_REFERRALS, LDAP_OPT_OFF) != LDAP_OPT_SUCCESS
+        || ldap_set_option(_connection, LDAP_OPT_NETWORK_TIMEOUT, &timeout) != LDAP_OPT_SUCCESS
+        || ldap_set_option(_connection, LDAP_OPT_TIMEOUT, &timeout) != LDAP_OPT_SUCCESS
+        || ldap_set_option(_connection, LDAP_OPT_X_TLS_REQUIRE_CERT, &requireCertificate) != LDAP_OPT_SUCCESS
+        || ldap_set_option(_connection, LDAP_OPT_X_TLS_NEWCTX, &clientContext) != LDAP_OPT_SUCCESS) {
+        qWarning() << "Could not enforce verified LDAP TLS";
+        ldapDisconnect();
+        return false;
+    }
 
-    if (res != LDAP_SUCCESS) {
-        qWarning() << "Could not set LDAP protocol version to v3:" << ldap_err2string(res);
-        ldap_unbind_ext(_connection, nullptr, nullptr);
-        _connection = nullptr;
+    if (startTls) {
+        const int tlsResult = ldap_start_tls_s(_connection, nullptr, nullptr);
+        if (tlsResult != LDAP_SUCCESS) {
+            qWarning() << "LDAP StartTLS failed:" << ldap_err2string(tlsResult);
+            ldapDisconnect();
+            return false;
+        }
+    }
+
+    // The live StartTLS socket is already encrypted. Require implicit TLS
+    // on any new connection libldap opens on this handle after a disconnect.
+    const int requireTls = LDAP_OPT_X_TLS_HARD;
+    if (ldap_set_option(_connection, LDAP_OPT_X_TLS, &requireTls) != LDAP_OPT_SUCCESS) {
+        qWarning() << "Could not require TLS on LDAP reconnect";
+        ldapDisconnect();
         return false;
     }
 

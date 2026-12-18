@@ -23,6 +23,46 @@
 #include <QIODevice>
 
 #include "agentpolicy.h"
+#include "network.h"
+
+TEST(AgentPolicyTest, restrictsAllIrcRecipientsAndRecognizesChannelStatusTargets)
+{
+    Network network(NetworkId{1});
+    network.setNetworkName("ExampleNet");
+    network.addSupport("STATUSMSG", "@+&");
+    AgentPolicy policy;
+    policy.allowedChannels = {"ExampleNet:#public", "#general", "&local"};
+
+    EXPECT_TRUE(policy.allowsIrcCommand(network, "PRIVMSG", {"@#public,#general", "hello"}));
+    EXPECT_TRUE(policy.allowsIrcCommand(network, "NOTICE", {"@&local", "hello"}));
+    EXPECT_FALSE(policy.allowsIrcCommand(network, "PRIVMSG", {"+#public", "hello"}));
+    EXPECT_FALSE(policy.allowsIrcCommand(network, "PRIVMSG", {"@+#public", "hello"}));
+    EXPECT_FALSE(policy.allowsIrcCommand(network, "NOTICE", {"#public,#staff", "hello"}));
+    EXPECT_TRUE(policy.allowsIrcCommand(network, "JOIN", {"#general,#public"}));
+    EXPECT_FALSE(policy.allowsIrcCommand(network, "JOIN", {"#general,#staff"}));
+    EXPECT_FALSE(policy.allowsIrcCommand(network, "PRIVMSG", {"nickname", "hello"}));
+
+    policy.allowPrivateMessages = true;
+    EXPECT_TRUE(policy.allowsIrcCommand(network, "PRIVMSG", {"nickname", "hello"}));
+    EXPECT_FALSE(policy.allowsIrcCommand(network, "PRIVMSG", {"nickname@example.net", "hello"}));
+}
+
+TEST(AgentPolicyTest, requiresChannelAdministrationForModeration)
+{
+    Network network(NetworkId{1});
+    AgentPolicy policy;
+    policy.allowedChannels = {"#general"};
+    EXPECT_FALSE(policy.allowsIrcCommand(network, "MODE", {"#general", "+m"}));
+
+    policy.allowChannelAdmin = true;
+    EXPECT_TRUE(policy.allowsIrcCommand(network, "MODE", {"#general", "+m"}));
+    EXPECT_TRUE(policy.allowsIrcCommand(network, "INVITE", {"nickname", "#general"}));
+    EXPECT_FALSE(policy.allowsIrcCommand(network, "INVITE", {"nickname", "#staff"}));
+    EXPECT_FALSE(policy.allowsIrcCommand(network, "UNKNOWN", {}));
+
+    policy.readOnly = true;
+    EXPECT_FALSE(policy.allowsIrcCommand(network, "MODE", {"#general", "+m"}));
+}
 
 TEST(AgentPolicyTest, UnrestrictedAllowsAll)
 {
