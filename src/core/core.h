@@ -80,7 +80,8 @@ public:
      */
     void shutdown();
 
-    QFuture<UserId> beginNativeLogin(const QHostAddress& address, const QString& userName, const QString& password);
+    QFuture<UserId> beginNativeLogin(const QHostAddress& address, const QString& userName, const QString& password,
+                                     QDeadlineTimer deadline);
 
     /*** Storage access ***/
     // These methods are threadsafe.
@@ -845,6 +846,7 @@ private:
     static Core* _instance;
     QSet<CoreAuthHandler*> _connectingClients;
     QThreadPool _nativeLoginPool;
+    QThreadPool _externalLoginPool;
     QElapsedTimer _nativeLoginClock;
     QQueue<QPair<qint64, QHostAddress>> _nativeLoginAttempts;
     QHash<QHostAddress, int> _nativeLoginAttemptsByAddress;

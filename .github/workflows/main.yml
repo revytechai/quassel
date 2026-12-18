@@ -60,6 +60,7 @@ jobs:
         fi
         apt-get install -y --no-install-recommends \
           "$svg_plugin_package" \
+          libargon2-dev \
           qt6-5compat-dev \
           qt6-webengine-dev
 
@@ -326,7 +327,7 @@ jobs:
                           -DWANT_CORE=ON \
                           -DWANT_QTCLIENT=ON \
                           -DWANT_MONO=ON \
-                          -DCMAKE_PREFIX_PATH="$(brew --prefix qt);$(brew --prefix qtwebengine)" \
+                          -DCMAKE_PREFIX_PATH="$(brew --prefix qt);$(brew --prefix qtwebengine);$(brew --prefix argon2)" \
                           -DCMAKE_INSTALL_PREFIX=$GITHUB_WORKSPACE/bundles \
                           -DCMAKE_BUILD_TYPE=Release \
                           -DBUILD_TESTING=ON \

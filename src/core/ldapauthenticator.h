@@ -66,13 +66,14 @@ public slots:
 
     bool setup(const QVariantMap& settings, const QProcessEnvironment& environment, bool loadFromEnvironment) override;
     State init(const QVariantMap& settings, const QProcessEnvironment& environment, bool loadFromEnvironment) override;
-    UserId validateUser(const QString& user, const QString& password) override;
+    UserId validateUser(const QString& user, const QString& password,
+                        QDeadlineTimer deadline = QDeadlineTimer::Forever) override;
 
 protected:
     void setAuthProperties(const QVariantMap& properties, const QProcessEnvironment& environment, bool loadFromEnvironment);
     bool ldapConnect(QDeadlineTimer deadline);
     void ldapDisconnect();
-    bool ldapAuth(const QString& username, const QString& password);
+    bool ldapAuth(const QString& username, const QString& password, QDeadlineTimer deadline);
 
     // Protected methods for retrieving info about the LDAP connection.
     QString hostName() const { return _hostName; }

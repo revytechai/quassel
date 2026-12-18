@@ -41,7 +41,8 @@ public slots:
 
     bool setup(const QVariantMap& settings, const QProcessEnvironment& environment, bool loadFromEnvironment) override;
     State init(const QVariantMap& settings, const QProcessEnvironment& environment, bool loadFromEnvironment) override;
-    UserId validateUser(const QString& user, const QString& password) override;
+    UserId validateUser(const QString& user, const QString& password,
+                        QDeadlineTimer deadline = QDeadlineTimer::Forever) override;
 
     /* User handling */
     // virtual UserId getUserId(const QString &username);

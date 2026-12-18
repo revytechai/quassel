@@ -28,6 +28,7 @@
 
 #include "ldapauthenticator.h"
 
+#include <algorithm>
 #include <memory>
 
 #include <QUrl>
@@ -121,7 +122,7 @@ void LdapAuthenticator::setAuthProperties(const QVariantMap& properties, const Q
 // class should be created implementing it.
 // i.e. a provider that does its own thing and then pokes at the current storage
 // through the default core method.
-UserId LdapAuthenticator::validateUser(const QString& username, const QString& password)
+UserId LdapAuthenticator::validateUser(const QString& username, const QString& password, QDeadlineTimer deadline)
 {
     // Each login operates on its own LDAP handle. A bind changes the
     // authorization identity of the handle and must not race another login.
@@ -133,7 +134,8 @@ UserId LdapAuthenticator::validateUser(const QString& username, const QString& p
     request._filter = _filter;
     request._bindPassword = _bindPassword;
     request._uidAttribute = _uidAttribute;
-    if (!request.ldapAuth(username, password)) {
+    deadline = std::min(deadline, QDeadlineTimer(ldapDeadlineMs));
+    if (!request.ldapAuth(username, password, deadline)) {
         return {};
     }
 
@@ -147,14 +149,16 @@ UserId LdapAuthenticator::validateUser(const QString& username, const QString& p
     // On the other hand, if auth succeeds and the user already exists, do a final
     // cross-check to confirm we're using the right auth provider.
     UserId quasselId = Core::getUserId(lUsername);
-    if (!quasselId.isValid()) {
+    if (!quasselId.isValid() && !deadline.hasExpired()) {
         quasselId = Core::addUser(lUsername, QString(), backendId());
         if (!quasselId.isValid())
             quasselId = Core::getUserId(lUsername);
     }
-    if (!quasselId.isValid() || !Core::checkAuthProvider(quasselId, backendId()))
+    if (deadline.hasExpired() || !quasselId.isValid())
         return {};
-    return quasselId;
+
+    const bool matchingProvider = Core::checkAuthProvider(quasselId, backendId());
+    return matchingProvider && !deadline.hasExpired() ? quasselId : UserId{};
 }
 
 bool LdapAuthenticator::setup(const QVariantMap& settings, const QProcessEnvironment& environment, bool loadFromEnvironment)
@@ -260,13 +264,12 @@ void LdapAuthenticator::ldapDisconnect()
     _connection = nullptr;
 }
 
-bool LdapAuthenticator::ldapAuth(const QString& username, const QString& password)
+bool LdapAuthenticator::ldapAuth(const QString& username, const QString& password, QDeadlineTimer deadline)
 {
-    if (password.isEmpty()) {
+    if (password.isEmpty() || deadline.hasExpired()) {
         return false;
     }
 
-    const QDeadlineTimer deadline(ldapDeadlineMs);
     if (!ldapConnect(deadline) || !setOperationDeadline(deadline))
         return false;
 

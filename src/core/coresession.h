@@ -20,6 +20,7 @@
 
 #pragma once
 
+#include <functional>
 #include <utility>
 #include <vector>
 
@@ -78,6 +79,7 @@ public:
     CoreIdentity* identity(IdentityId) const;
     bool canModifyNetworks() const;
     bool processUserInput(CoreNetwork& network, const BufferInfo& bufferInfo, const QString& input);
+    bool runUserCommand(CoreNetwork& network, const std::function<void()>& command);
     const AgentPolicy* activeAgentInputPolicy() const;
     void markAgentInputDenied();
     bool canProcessAgentCommand();
@@ -262,9 +264,11 @@ private:
     QHash<NetworkId, CoreNetwork*> _networks;
     QSet<NetworkId> _networksPendingDisconnect;
 
-    bool checkAgentRateLimit(const CoreNetwork& network, int limit, qsizetype lineCount);
+    bool checkAgentRateLimit(const CoreNetwork& network, QQueue<qint64>& timestamps,
+                             int limit, qsizetype charge, const QString& rateKind);
     QElapsedTimer _agentRateClock;
     QQueue<qint64> _agentMsgTimestampsMs;
+    QQueue<qint64> _agentRequestTimestampsMs;
     struct AgentInput;
     AgentInput* _agentInput{nullptr};
 

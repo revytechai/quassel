@@ -766,7 +766,16 @@ bool McpServer::parseHttpHeaders(ClientConnection& conn, const QByteArray& heade
 
 bool McpServer::requestDeadlineExpired(const ClientConnection& conn) const
 {
-    return _requestTimeoutMs > 0 && conn.connectedAt.hasExpired(_requestTimeoutMs);
+    if (_requestTimeoutMs <= 0)
+        return false;
+    if (!conn.headersParsed)
+        return conn.connectedAt.hasExpired(_requestTimeoutMs);
+
+    // Allow active uploads longer than one idle interval, while bounding
+    // the entire connection lifetime regardless of continued input.
+    constexpr qint64 maxRequestIntervals = 4;
+    return conn.lastActivity.hasExpired(_requestTimeoutMs)
+           || conn.connectedAt.hasExpired(maxRequestIntervals * _requestTimeoutMs);
 }
 
 void McpServer::onReadyRead()
@@ -793,6 +802,7 @@ void McpServer::onReadyRead()
         return;
     }
 
+    conn.lastActivity.restart();
     conn.readBuffer.append(socket->readAll());
 
     if (!conn.headersParsed) {

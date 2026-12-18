@@ -352,6 +352,19 @@ void CoreNetwork::connectToIrc(bool reconnecting)
 
 void CoreNetwork::disconnectFromIrc(bool requested, const QString& reason, bool withReconnect)
 {
+    const auto quitReason = reason.isEmpty() && identityPtr() ? identityPtr()->quitReason() : reason;
+    QByteArray admittedQuit;
+    if (const auto* policy = coreSession()->activeAgentInputPolicy(); policy && !_shuttingDown
+        && socketState() == QAbstractSocket::ConnectedState) {
+        admittedQuit = IrcEncoder::writeMessage({}, {}, "QUIT", {serverEncode(quitReason)});
+        if (!agentPolicyAllowsLine(*policy, admittedQuit)) {
+            rejectAgentInput(tr("Action denied by Agent account policy."));
+            return;
+        }
+        if (!coreSession()->admitAgentLines(1))
+            return;
+    }
+
     // Disconnecting from the network, should expect a socket close or error
     _disconnectExpected = true;
     _quitRequested = requested;  // see socketDisconnected();
@@ -373,10 +386,7 @@ void CoreNetwork::disconnectFromIrc(bool requested, const QString& reason, bool 
         Core::setAwayMessage(userId(), networkId(), awayMsg);
     }
 
-    if (reason.isEmpty() && identityPtr())
-        _quitReason = identityPtr()->quitReason();
-    else
-        _quitReason = reason;
+    _quitReason = quitReason;
 
     showMessage(NetworkInternalMessage(
         Message::Server,
@@ -400,7 +410,10 @@ void CoreNetwork::disconnectFromIrc(bool requested, const QString& reason, bool 
     }
     else {
         if (socketState() == QAbstractSocket::ConnectedState) {
-            userInputHandler()->issueQuit(_quitReason, false);
+            if (!admittedQuit.isEmpty())
+                sendOrQueueIrcLine(admittedQuit, false, true);
+            else
+                userInputHandler()->issueQuit(_quitReason, false);
         }
         else {
             _socket->close();
@@ -1736,8 +1749,7 @@ void CoreNetwork::fillBucketAndProcessQueue()
     // As long as there's tokens available and messages remaining, sending messages from the queue
     while (!_msgQueue.empty() && _tokenBucket > 0) {
         const auto pending = _msgQueue.takeFirst();
-        if (!pending.fromAgent || Core::accountType(userId()) != AccountType::Agent
-            || agentPolicyAllowsLine(Core::agentPolicy(userId()), pending.line)) {
+        if (!pending.fromAgent || agentPolicyAllowsLine(Core::agentPolicy(userId()), pending.line)) {
             writeToSocket(pending.line);
         }
         if (_metricsServer) {
@@ -1798,14 +1810,19 @@ void CoreNetwork::requestConnect() const
 
 void CoreNetwork::requestDisconnect() const
 {
-    if (_shuttingDown || !coreSession()->canControlIrcConnection()) {
-        return;
-    }
+    const_cast<CoreNetwork*>(this)->tryRequestDisconnect();
+}
+
+bool CoreNetwork::tryRequestDisconnect()
+{
+    if (_shuttingDown || !coreSession()->canControlIrcConnection())
+        return false;
+
     if (connectionState() == Disconnected) {
         qWarning() << "Requesting disconnect while not being connected!";
-        return;
+        return true;
     }
-    userInputHandler()->handleQuit(BufferInfo(), QString());
+    return coreSession()->runUserCommand(*this, [this] { disconnectFromIrc(); });
 }
 
 void CoreNetwork::requestSetNetworkInfo(const NetworkInfo& info)

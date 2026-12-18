@@ -309,17 +309,18 @@ void CoreAuthHandler::handle(const Protocol::Login& msg)
     if (_loginPending)
         return;
 
-    auto future = Core::instance()->beginNativeLogin(hostAddress(), msg.user, msg.password);
+    constexpr int loginDeadlineMs = 15'000;
+    const QDeadlineTimer deadline(loginDeadlineMs);
+    auto future = Core::instance()->beginNativeLogin(hostAddress(), msg.user, msg.password, deadline);
     if (!future.isValid()) {
         _peer->dispatch(Protocol::LoginFailed(tr("Login is temporarily busy or rate limited. Try again later.")));
         return;
     }
 
     _loginPending = true;
-    constexpr int loginDeadlineMs = 15'000;
     auto* watcher = new QFutureWatcher<UserId>(this);
     connect(watcher, &QFutureWatcher<UserId>::finished, this,
-            [this, watcher, userName = msg.user, deadline = QDeadlineTimer(loginDeadlineMs)] {
+            [this, watcher, userName = msg.user, deadline] {
         watcher->deleteLater();
         _loginPending = false;
         if (!socket() || socket()->state() != QAbstractSocket::ConnectedState)

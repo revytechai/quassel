@@ -205,6 +205,7 @@ public slots:
 
     void requestConnect() const override;
     void requestDisconnect() const override;
+    bool tryRequestDisconnect();
     void requestSetNetworkInfo(const NetworkInfo& info) override;
 
     void setUseAutoReconnect(bool) override;

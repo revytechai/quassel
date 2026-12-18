@@ -20,6 +20,7 @@
 
 #pragma once
 
+#include <QDeadlineTimer>
 #include <QObject>
 #include <QProcessEnvironment>
 #include <QString>
@@ -101,5 +102,6 @@ public slots:
      *  \param password The user's alleged password
      *  \return A valid UserId if the password matches the username; 0 else
      */
-    virtual UserId validateUser(const QString& user, const QString& password) = 0;
+    virtual UserId validateUser(const QString& user, const QString& password,
+                                QDeadlineTimer deadline = QDeadlineTimer::Forever) = 0;
 };

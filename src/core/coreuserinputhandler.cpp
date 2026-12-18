@@ -107,10 +107,9 @@ void CoreUserInputHandler::issueAway(const QString& msg, bool autoCheck, const b
             }
         }
     }
-    if (me)
-        me->setAwayMessage(awayMsg);
-
     putCmd("AWAY", serverEncode(awayMsg));
+    if (me && !coreSession()->agentInputDenied())
+        me->setAwayMessage(awayMsg);
 }
 
 void CoreUserInputHandler::handleBan(const BufferInfo& bufferInfo, const QString& msg)

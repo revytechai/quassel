@@ -80,6 +80,9 @@ public:
               queryFilename(std::move(queryFilename)) {}
     };
 
+    // Set only on Core's dedicated native authentication pool threads.
+    static void markNativeLoginWorker();
+
 public slots:
     State init(const QVariantMap& settings = QVariantMap(),
                const QProcessEnvironment& environment = {},

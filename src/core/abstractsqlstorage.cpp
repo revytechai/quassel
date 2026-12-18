@@ -48,6 +48,15 @@ AbstractSqlStorage::~AbstractSqlStorage()
         QSqlDatabase::removeDatabase(name);
 }
 
+namespace {
+thread_local bool nativeLoginWorker = false;
+}
+
+void AbstractSqlStorage::markNativeLoginWorker()
+{
+    nativeLoginWorker = true;
+}
+
 QSqlDatabase AbstractSqlStorage::logDb()
 {
     QThread* currentThread = QThread::currentThread();
@@ -101,6 +110,18 @@ QSqlDatabase AbstractSqlStorage::addConnectionToPool(QThread* currentThread)
     if (!userName().isEmpty()) {
         db.setUserName(userName());
         db.setPassword(password());
+    }
+
+    if (nativeLoginWorker) {
+        if (db.driverName() == "QPSQL") {
+            // Bound connects, server-side queries, and unresponsive TCP
+            // peers on the dedicated login connections.
+            db.setConnectOptions("connect_timeout=5;options='-c statement_timeout=4000';keepalives_idle=5;"
+                                 "keepalives_interval=2;keepalives_count=2;tcp_user_timeout=6000");
+        }
+        else if (db.driverName() == "QSQLITE") {
+            db.setConnectOptions("QSQLITE_BUSY_TIMEOUT=3000");
+        }
     }
 
     dbConnect(db);

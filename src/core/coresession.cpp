@@ -327,8 +327,13 @@ struct CoreSession::AgentInput
 
 bool CoreSession::processUserInput(CoreNetwork& network, const BufferInfo& bufferInfo, const QString& input)
 {
+    return runUserCommand(network, [&] { network.userInputHandler()->handleUserInput(bufferInfo, input); });
+}
+
+bool CoreSession::runUserCommand(CoreNetwork& network, const std::function<void()>& command)
+{
     if (Core::accountType(user()) != AccountType::Agent) {
-        network.userInputHandler()->handleUserInput(bufferInfo, input);
+        command();
         return true;
     }
 
@@ -338,15 +343,18 @@ bool CoreSession::processUserInput(CoreNetwork& network, const BufferInfo& buffe
         return false;
     }
 
-    // Reject a request with no remaining budget before a handler can change
-    // local state. Charge each encoded IRC line as it is admitted.
-    if (!checkAgentRateLimit(network, context.policy.maxMessagesPerMinute, 0))
+    // Bound both requests (which can have side effects without sending IRC)
+    // and the resulting wire lines. Keep the admission ahead of handlers.
+    const auto limit = context.policy.maxMessagesPerMinute;
+    if (!checkAgentRateLimit(network, _agentMsgTimestampsMs, limit, 0, tr("IRC line"))
+        || !checkAgentRateLimit(network, _agentRequestTimestampsMs, limit, 1, tr("request"))) {
         return false;
+    }
 
     // Aliases and cross-network commands can send through other networks in
     // this session. Keep the policy in scope until their synchronous work ends.
     const QScopedValueRollback inputScope(_agentInput, &context);
-    network.userInputHandler()->handleUserInput(bufferInfo, input);
+    command();
     return !context.denied;
 }
 
@@ -366,28 +374,30 @@ bool CoreSession::admitAgentLines(qsizetype count)
         return true;
     if (agentInputDenied())
         return false;
-    if (checkAgentRateLimit(_agentInput->network, _agentInput->policy.maxMessagesPerMinute, count))
+    if (checkAgentRateLimit(_agentInput->network, _agentMsgTimestampsMs,
+                            _agentInput->policy.maxMessagesPerMinute, count, tr("IRC line")))
         return true;
     markAgentInputDenied();
     return false;
 }
 
-bool CoreSession::checkAgentRateLimit(const CoreNetwork& network, int limit, qsizetype lineCount)
+bool CoreSession::checkAgentRateLimit(const CoreNetwork& network, QQueue<qint64>& timestamps,
+                                      int limit, qsizetype charge, const QString& rateKind)
 {
     if (limit <= 0)
         return true;
     if (!_agentRateClock.isValid())
         _agentRateClock.start();
     const auto now = _agentRateClock.elapsed();
-    while (!_agentMsgTimestampsMs.isEmpty() && now - _agentMsgTimestampsMs.head() >= 60'000)
-        _agentMsgTimestampsMs.dequeue();
-    if (std::max(qsizetype{1}, lineCount) > limit - _agentMsgTimestampsMs.size()) {
+    while (!timestamps.isEmpty() && now - timestamps.head() >= 60'000)
+        timestamps.dequeue();
+    if (std::max(qsizetype{1}, charge) > limit - timestamps.size()) {
         emit displayStatusMsg(network.networkName(),
-                              tr("Action denied: Outbound message rate limit (%1 msgs/min) exceeded.").arg(limit));
+                              tr("Action denied: Agent %1 rate limit (%2 per minute) exceeded.").arg(rateKind).arg(limit));
         return false;
     }
-    for (qsizetype line = 0; line < lineCount; ++line)
-        _agentMsgTimestampsMs.enqueue(now);
+    for (qsizetype i = 0; i < charge; ++i)
+        timestamps.enqueue(now);
     return true;
 }
 

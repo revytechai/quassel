@@ -53,9 +53,9 @@ QString SqlAuthenticator::description() const
               "in the database selected in the next step.");
 }
 
-UserId SqlAuthenticator::validateUser(const QString& user, const QString& password)
+UserId SqlAuthenticator::validateUser(const QString& user, const QString& password, QDeadlineTimer deadline)
 {
-    return Core::validateUser(user, password);
+    return deadline.hasExpired() ? UserId{} : Core::validateUser(user, password);
 }
 
 bool SqlAuthenticator::setup(const QVariantMap& settings, const QProcessEnvironment& environment, bool loadFromEnvironment)

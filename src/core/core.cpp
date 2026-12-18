@@ -26,6 +26,7 @@
 #include <QPromise>
 #include <QRandomGenerator>
 
+#include "abstractsqlstorage.h"
 #include "coreauthhandler.h"
 #include "coresession.h"
 #include "coresettings.h"
@@ -86,12 +87,15 @@ Core::Core()
     _storageSyncTimer.setParent(this);
     _nativeLoginPool.setMaxThreadCount(2);
     _nativeLoginPool.setExpiryTimeout(-1);
+    _externalLoginPool.setMaxThreadCount(2);
+    _externalLoginPool.setExpiryTimeout(-1);
 }
 
 Core::~Core()
 {
     qDeleteAll(_connectingClients);
     _nativeLoginPool.waitForDone();
+    _externalLoginPool.waitForDone();
     qDeleteAll(_sessions);
     syncStorage();
 }
@@ -829,7 +833,8 @@ void Core::incomingConnection()
     }
 }
 
-QFuture<UserId> Core::beginNativeLogin(const QHostAddress& address, const QString& userName, const QString& password)
+QFuture<UserId> Core::beginNativeLogin(const QHostAddress& address, const QString& userName, const QString& password,
+                                     QDeadlineTimer deadline)
 {
     constexpr qint64 windowMs = 60'000;
     constexpr int maxAttemptsPerAddress = 12;
@@ -850,20 +855,31 @@ QFuture<UserId> Core::beginNativeLogin(const QHostAddress& address, const QStrin
     if (_nativeLoginAttempts.size() >= maxTotalAttempts || _nativeLoginAttemptsByAddress.value(source) >= maxAttemptsPerAddress)
         return {};
 
-    // There is no pending work queue. Each running worker can hold at most
-    // one login, including its password, until the provider returns.
+    // Neither pool queues work. An external provider can occupy only its
+    // own pool, leaving the database login path available.
     auto promise = std::make_shared<QPromise<UserId>>();
     promise->start();
     auto future = promise->future();
-    if (!_nativeLoginPool.tryStart([this, userName, password, promise] {
-            UserId uid;
+    const auto finish = [promise, deadline](UserId uid) {
+        promise->addResult(deadline.hasExpired() ? UserId{} : uid);
+        promise->finish();
+    };
+    if (!_nativeLoginPool.tryStart([this, userName, password, deadline, finish] {
+            AbstractSqlStorage::markNativeLoginWorker();
             const auto databaseUser = _storage->getUserId(userName);
-            if (databaseUser.isValid() && _storage->getUserAuthenticator(databaseUser) == "Database")
+            UserId uid;
+            if (!deadline.hasExpired() && databaseUser.isValid()
+                && _storage->getUserAuthenticator(databaseUser) == "Database" && !deadline.hasExpired()) {
                 uid = _storage->validateUser(userName, password);
-            if (!uid.isValid() && _authenticator->backendId() != "Database")
-                uid = _authenticator->validateUser(userName, password);
-            promise->addResult(uid);
-            promise->finish();
+            }
+            if (!uid.isValid() && !deadline.hasExpired() && _authenticator->backendId() != "Database"
+                && _externalLoginPool.tryStart([this, userName, password, deadline, finish] {
+                       AbstractSqlStorage::markNativeLoginWorker();
+                       finish(_authenticator->validateUser(userName, password, deadline));
+                   })) {
+                return;
+            }
+            finish(uid);
         })) {
         return {};
     }
