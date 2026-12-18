@@ -24,9 +24,16 @@
 #endif /* HAVE_UMASK */
 
 #include <QString>
+#include <algorithm>
 
 #include "corenetwork.h"
 #include "oidentdconfiggenerator.h"
+
+namespace {
+
+constexpr auto configTag = " stanza created by Quassel";
+
+}
 
 OidentdConfigGenerator::OidentdConfigGenerator(QObject* parent)
     : QObject(parent)
@@ -52,16 +59,13 @@ bool OidentdConfigGenerator::init()
     else
         _configPath = _configDir.absoluteFilePath(_configFileName);
 
-    _configTag = " stanza created by Quassel";
-
     _configFile = new QFile(_configPath);
 
     // Rx has to match Template in order for cleanup to work.
     // Template should be enhanced with the "from" parameter as soon as Quassel gains
     // the ability to bind to an IP on client sockets.
 
-    _quasselStanzaTemplate = QString("lport %1 { reply \"%2\" } #%3\n");
-    _quasselStanzaRx = QRegularExpression(QString(R"(^lport .* \{ .* \} #%1\r?\n)").arg(_configTag));
+    _quasselStanzaRx = QRegularExpression(QString(R"(^lport .* \{ .* \} #%1\r?\n)").arg(QString::fromLatin1(configTag)));
 
     // initially remove all Quassel stanzas that might be present
     if (parseConfig(false) && writeConfig())
@@ -77,6 +81,23 @@ QString OidentdConfigGenerator::sysIdentForIdentity(const CoreIdentity* identity
     return network->coreSession()->strictCompliantIdent(identity);
 }
 
+QByteArray OidentdConfigGenerator::formatReply(quint16 localPort, const QString& ident)
+{
+    // The generated file uses Latin-1. Reject lossy characters and control
+    // bytes even when oidentd could encode them inside a quoted reply.
+    if (ident.isEmpty() || std::any_of(ident.cbegin(), ident.cend(), [](QChar character) {
+            const auto value = character.unicode();
+            return value < 0x20 || (value >= 0x7f && value < 0xa0) || value > 0xff;
+        })) {
+        return {};
+    }
+
+    auto quoted = ident.toLatin1();
+    quoted.replace("\\", "\\\\");
+    quoted.replace("\"", "\\\"");
+    return "lport " + QByteArray::number(localPort) + " { reply \"" + quoted + "\" } #" + configTag + '\n';
+}
+
 bool OidentdConfigGenerator::addSocket(const CoreIdentity* identity,
                                        const QHostAddress& localAddress,
                                        quint16 localPort,
@@ -89,9 +110,12 @@ bool OidentdConfigGenerator::addSocket(const CoreIdentity* identity,
     Q_UNUSED(peerPort)
     Q_UNUSED(socketId)
 
-    const QString ident = sysIdentForIdentity(identity);
-
-    _quasselConfig.append(_quasselStanzaTemplate.arg(localPort).arg(ident).arg(_configTag).toLatin1());
+    const auto stanza = formatReply(localPort, sysIdentForIdentity(identity));
+    if (stanza.isEmpty()) {
+        qWarning() << "Skipping oidentd reply with an invalid ident";
+        return false;
+    }
+    _quasselConfig.append(stanza);
 
     bool ret = writeConfig();
 

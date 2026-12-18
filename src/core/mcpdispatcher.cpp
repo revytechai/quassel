@@ -596,6 +596,21 @@ QJsonObject McpDispatcher::executeTool(const McpAuthContext& auth,
     const bool isAgent = (Core::accountType(effectiveUserId) == AccountType::Agent);
     const AgentPolicy policy = Core::agentPolicy(effectiveUserId);
 
+    // Read-only Agents can call only the known read tools, including their
+    // compatibility aliases. New tools need an explicit read classification.
+    static const QSet<QString> readTools{
+        "session_list", "session_info", "session_get_state", "network_list", "network_info",
+        "channel_list", "channel_info", "channel_users", "backlog_fetch", "backlog_get",
+        "buffer_list", "buffer_activity", "buffer_activity_get", "user_list",
+        "agent_policy_get", "get_playbook", "identity_list",
+    };
+    if (!readTools.contains(toolName)
+        && ((isAgent && policy.readOnly)
+            || (auth.userId != effectiveUserId && Core::accountType(auth.userId) == AccountType::Agent
+                && Core::agentPolicy(auth.userId).readOnly))) {
+        return makeError(id, ErrPolicyDenied, "Policy Denied: Account is configured in read-only mode.");
+    }
+
     // ==========================================
     // 1. session_list (Admin)
     // ==========================================
@@ -1202,9 +1217,6 @@ QJsonObject McpDispatcher::executeTool(const McpAuthContext& auth,
         }
 
         if (isAgent) {
-            if (policy.readOnly) {
-                return makeError(id, ErrPolicyDenied, "Policy Denied: Account is configured in read-only mode.");
-            }
             QString netName;
             const auto nets = Core::networks(effectiveUserId);
             for (const auto& n : nets) {
@@ -1263,9 +1275,6 @@ QJsonObject McpDispatcher::executeTool(const McpAuthContext& auth,
         if (chanName.isEmpty()) {
             return makeError(id, ErrInvalidParams, "Invalid params: 'channel' cannot be empty.");
         }
-        if (isAgent && policy.readOnly) {
-            return makeError(id, ErrPolicyDenied, "Policy Denied: Account is configured in read-only mode.");
-        }
 
         SessionThread* st = activeSession(effectiveUserId);
         if (!st) {
@@ -1314,9 +1323,6 @@ QJsonObject McpDispatcher::executeTool(const McpAuthContext& auth,
         }
 
         if (isAgent) {
-            if (policy.readOnly) {
-                return makeError(id, ErrPolicyDenied, "Policy Denied: Account is configured in read-only mode.");
-            }
             if (!policy.allowChannelAdmin) {
                 return makeError(id, ErrPolicyDenied, "Policy Denied: Channel administration is not permitted by agent policy.");
             }
@@ -1372,9 +1378,6 @@ QJsonObject McpDispatcher::executeTool(const McpAuthContext& auth,
         }
 
         if (isAgent) {
-            if (policy.readOnly) {
-                return makeError(id, ErrPolicyDenied, "Policy Denied: Account is configured in read-only mode.");
-            }
             if (bufInfo.type() == BufferInfo::QueryBuffer && !policy.allowPrivateMessages) {
                 return makeError(id, ErrPolicyDenied, "Policy Denied: Private messages are not permitted by agent policy.");
             }
@@ -1440,9 +1443,6 @@ QJsonObject McpDispatcher::executeTool(const McpAuthContext& auth,
         }
 
         if (isAgent) {
-            if (policy.readOnly) {
-                return makeError(id, ErrPolicyDenied, "Policy Denied: Account is configured in read-only mode.");
-            }
             if (!policy.allowPrivateMessages) {
                 return makeError(id, ErrPolicyDenied, "Policy Denied: Private messages are not permitted by agent policy.");
             }

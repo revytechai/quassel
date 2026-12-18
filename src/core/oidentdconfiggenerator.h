@@ -31,6 +31,7 @@
 #include <QRegularExpression>
 #include <QString>
 
+#include "core-export.h"
 #include "coreidentity.h"
 #include "quassel.h"
 
@@ -57,6 +58,8 @@ class OidentdConfigGenerator : public QObject
 public:
     explicit OidentdConfigGenerator(QObject* parent = nullptr);
     ~OidentdConfigGenerator() override;
+
+    static CORE_EXPORT QByteArray formatReply(quint16 localPort, const QString& ident);
 
 public slots:
     bool addSocket(const CoreIdentity* identity,
@@ -91,9 +94,7 @@ private:
     QDir _configDir;
     QString _configFileName;
     QString _configPath;
-    QString _configTag;
     QRegularExpression _quasselStanzaRx;
-    QString _quasselStanzaTemplate;
 };
 
 #endif  // OIDENTDCONFIGGENERATOR_H

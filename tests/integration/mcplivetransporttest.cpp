@@ -37,11 +37,14 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QMap>
+#include <QScopeGuard>
+#include <QSignalSpy>
 #include <QTcpSocket>
 #include <QTest>
 #include <QUuid>
 
 #include "core.h"
+#include "coresession.h"
 #include "mcpclientrelay.h"
 #include "signalproxy.h"
 #include "client.h"
@@ -535,6 +538,84 @@ TEST_F(McpLiveTransportTest, agentPolicyChannelLockEnforcedOverHttp)
     const QJsonObject err = obj.value("error").toObject();
     EXPECT_EQ(err.value("code").toInt(), -32002);
     EXPECT_TRUE(err.value("message").toString().contains("Policy Denied"));
+}
+
+TEST_F(McpLiveTransportTest, readOnlyAgentCanReadButCannotRunWriteTools)
+{
+    const auto original = Core::agentPolicy(_agentUid);
+    auto policy = original;
+    policy.readOnly = true;
+    Core::setAgentPolicy(_agentUid, policy);
+    const auto restore = qScopeGuard([&] { Core::setAgentPolicy(_agentUid, original); });
+
+    const auto call = [&](const QString& tool, const QString& token, const QJsonObject& args = {}) {
+        const auto response = postRpc(301, "tools/call", {{"name", tool}, {"arguments", args}}, token);
+        EXPECT_EQ(response.statusCode, 200);
+        return QJsonDocument::fromJson(response.body).object();
+    };
+
+    EXPECT_TRUE(call("network_list", _agentToken).contains("result"));
+    for (const auto* tool : {"session_start", "session_stop", "network_connect", "network_disconnect", "network_create",
+                             "channel_set_topic", "buffer_hide", "buffer_mark_read", "set_away"}) {
+        SCOPED_TRACE(tool);
+        EXPECT_EQ(call(QString::fromLatin1(tool), _agentToken).value("error").toObject().value("code").toInt(),
+                  McpDispatcher::ErrPolicyDenied);
+    }
+    const auto agentName = Core::instance()->storage()->getAllAuthUserNames().value(_agentUid);
+    EXPECT_EQ(call("network_connect", _adminToken, {{"target_user", agentName}, {"network_id", _netId.toInt()}})
+                  .value("error").toObject().value("code").toInt(),
+              McpDispatcher::ErrPolicyDenied);
+}
+
+TEST_F(McpLiveTransportTest, nativeAgentChecksUseExpandedCommandsAndLiveNetworkPolicy)
+{
+    const auto uid = Core::addUser("native-policy-" + QUuid::createUuid().toString(QUuid::Id128),
+                                   QUuid::createUuid().toString(QUuid::Id128));
+    ASSERT_TRUE(uid.isValid());
+    Core::setAccountType(uid, AccountType::Agent);
+    AgentPolicy policy;
+    policy.allowedChannels = {"#general"};
+    Core::setAgentPolicy(uid, policy);
+    NetworkInfo info;
+    info.networkName = "Native policy";
+    ASSERT_TRUE(Core::createNetwork(uid, info));
+    const auto buffer = Core::bufferInfo(uid, info.networkId, BufferInfo::ChannelBuffer, "#general");
+    ASSERT_TRUE(buffer.isValid());
+
+    auto* thread = _core->ensureSession(uid, false);
+    ASSERT_NE(thread, nullptr);
+    ASSERT_TRUE(thread->invokeOnSession([&](CoreSession* session) {
+        auto* network = session->findChild<Network*>(QString::number(info.networkId.toInt()));
+        ASSERT_NE(network, nullptr);
+        QSignalSpy rejected(network, SIGNAL(displayStatusMsg(QString)));
+        ASSERT_TRUE(rejected.isValid());
+        AliasManager& aliases = session->aliasManager();
+        aliases.addAlias("greet", "/NOTICE $1 hello");
+        const auto send = [&](const QString& text) {
+            return QMetaObject::invokeMethod(session, "msgFromClient", Qt::DirectConnection,
+                                             Q_ARG(BufferInfo, buffer), Q_ARG(QString, text));
+        };
+
+        ASSERT_TRUE(send("/greet #general"));
+        EXPECT_TRUE(rejected.isEmpty());
+        ASSERT_TRUE(send("/greet #staff"));
+        EXPECT_EQ(rejected.size(), 1);
+        ASSERT_TRUE(send("/join #general,#staff"));
+        EXPECT_EQ(rejected.size(), 2);
+
+        auto edited = network->networkInfo();
+        edited.networkName = "Renamed";
+        network->requestSetNetworkInfo(edited);
+        EXPECT_EQ(network->networkName(), info.networkName);
+
+        policy.allowNetworkModification = true;
+        Core::setAgentPolicy(uid, policy);
+        network->requestSetNetworkInfo(edited);
+        EXPECT_EQ(network->networkName(), edited.networkName);
+    }));
+    const auto stored = Core::networks(uid);
+    ASSERT_EQ(stored.size(), 1);
+    EXPECT_EQ(stored.front().networkName, "Renamed");
 }
 
 static QJsonObject callTool(const McpAuthContext& auth, const QString& name, const QJsonObject& args, int id = 900)

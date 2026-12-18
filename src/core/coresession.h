@@ -61,6 +61,7 @@ class MessageEvent;
 class RemotePeer;
 class SignalProxy;
 
+struct AgentPolicy;
 struct NetworkInfo;
 
 class CoreSession : public QObject
@@ -74,6 +75,9 @@ public:
     inline UserId user() const { return _user; }
     CoreNetwork* network(NetworkId) const;
     CoreIdentity* identity(IdentityId) const;
+    bool canModifyNetworks() const;
+    void processUserInput(CoreNetwork& network, const BufferInfo& bufferInfo, const QString& input);
+    const AgentPolicy* activeAgentInputPolicy() const { return _agentInputPolicy; }
 
     /**
      * Returns the optionally strict-compliant ident for the given user identity
@@ -225,9 +229,8 @@ private slots:
 
     void onNetworkDisconnected(NetworkId networkId);
 
-    bool checkAgentPolicyForInput(const BufferInfo& bufinfo, const QString& msg, QString* denialReason = nullptr);
-
 private:
+    void addNetwork(const NetworkInfo& info, const QStringList& persistentChannels = {});
     void processMessages();
     void relayMcpRequest(const QByteArray& id, const QByteArray& request);
     void relayMcpResponse(int peerId, const QByteArray& id, const QByteArray& response);
@@ -254,6 +257,7 @@ private:
     QSet<NetworkId> _networksPendingDisconnect;
 
     QQueue<qint64> _agentMsgTimestampsMs;
+    const AgentPolicy* _agentInputPolicy{nullptr};
 
     CoreBufferSyncer* _bufferSyncer;
     CoreBacklogManager* _backlogManager;

@@ -1666,7 +1666,7 @@ QHash<BufferId, Message::Types> SqliteStorage::bufferActivities(UserId user)
     return bufferActivityHash;
 }
 
-Message::Types SqliteStorage::bufferActivity(BufferId bufferId, MsgId lastSeenMsgId)
+Message::Types SqliteStorage::bufferActivity(UserId user, BufferId bufferId, MsgId lastSeenMsgId)
 {
     QSqlDatabase db = logDb();
     db.transaction();
@@ -1675,6 +1675,7 @@ Message::Types SqliteStorage::bufferActivity(BufferId bufferId, MsgId lastSeenMs
     {
         QSqlQuery query(db);
         query.prepare(queryString("select_buffer_bufferactivity"));
+        query.bindValue(":userid", user.toInt());
         query.bindValue(":bufferid", bufferId.toInt());
         query.bindValue(":lastseenmsgid", lastSeenMsgId.toQint64());
 
@@ -1760,7 +1761,7 @@ QHash<BufferId, int> SqliteStorage::highlightCounts(UserId user)
     return highlightCountHash;
 }
 
-int SqliteStorage::highlightCount(BufferId bufferId, MsgId lastSeenMsgId)
+int SqliteStorage::highlightCount(UserId user, BufferId bufferId, MsgId lastSeenMsgId)
 {
     QSqlDatabase db = logDb();
     db.transaction();
@@ -1769,6 +1770,7 @@ int SqliteStorage::highlightCount(BufferId bufferId, MsgId lastSeenMsgId)
     {
         QSqlQuery query(db);
         query.prepare(queryString("select_buffer_highlightcount"));
+        query.bindValue(":userid", user.toInt());
         query.bindValue(":bufferid", bufferId.toInt());
         query.bindValue(":lastseenmsgid", lastSeenMsgId.toQint64());
 

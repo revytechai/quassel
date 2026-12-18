@@ -20,6 +20,13 @@
 
 #include "agentpolicy.h"
 
+#include <algorithm>
+
+#include <QRegularExpression>
+#include <QSet>
+
+#include "network.h"
+
 bool AgentPolicy::isChannelAllowed(const QString& networkName, const QString& channelName) const
 {
     if (!restrictToAllowedChannels) {
@@ -55,6 +62,58 @@ bool AgentPolicy::isChannelAllowed(const QString& networkName, const QString& ch
     }
 
     return false;
+}
+
+bool AgentPolicy::allowsIrcCommand(const Network& network, const QString& command, const QStringList& parameters) const
+{
+    if (readOnly)
+        return false;
+
+    // These known commands do not send to a user or channel or administer
+    // a channel. Unclassified IRC extensions and server operator commands
+    // have no Agent policy grant.
+    static const QSet<QString> networkCommands{"AWAY", "LIST", "NICK", "PING", "PONG", "QUIT", "SETNAME", "WHO", "WHOIS", "WHOWAS"};
+    if (networkCommands.contains(command))
+        return true;
+
+    const bool messaging = command == "PRIVMSG" || command == "NOTICE" || command == "TAGMSG";
+    const bool membership = command == "JOIN" || command == "PART";
+    static const QSet<QString> moderationCommands{"INVITE", "KICK", "MODE", "TOPIC"};
+    const bool moderation = moderationCommands.contains(command);
+    if ((!messaging && !membership && !moderation) || (moderation && !allowChannelAdmin))
+        return false;
+
+    const auto targets = parameters.value(command == "INVITE" ? 1 : 0).split(',');
+    return std::all_of(targets.cbegin(), targets.cend(), [&](QString target) {
+        // Wildcards can be interpreted as host masks rather than channel names.
+        if (target.isEmpty() || target.startsWith(':') || target.contains('*') || target.contains('?')
+            || std::any_of(target.cbegin(), target.cend(), [](QChar c) { return c.isSpace() || c.isNull(); })) {
+            return false;
+        }
+
+        bool channelTarget = false;
+        for (qsizetype offset = 0; offset < target.size(); ++offset) {
+            const QString leading(target.at(offset));
+            if (target.size() - offset > 1 && network.isChannelName(leading)) {
+                // A status prefix can also be a channel prefix. Require
+                // permission for every interpretation of an ambiguous target.
+                if (restrictToAllowedChannels && !isChannelAllowed(network.networkName(), target.mid(offset)))
+                    return false;
+                channelTarget = true;
+            }
+            if (!messaging || !network.isStatusMsg(leading))
+                break;
+        }
+        if (channelTarget)
+            return true;
+        if (command == "MODE" && network.isMyNick(target))
+            return true;
+
+        // Private-message permission covers individual nicknames. Server
+        // masks, wildcard targets and qualified remote recipients are excluded.
+        static const QRegularExpression routedTarget(QStringLiteral(R"([$!%@])"));
+        return messaging && allowPrivateMessages && !network.isChannelName(target) && !target.contains(routedTarget);
+    });
 }
 
 QVariantMap AgentPolicy::toVariantMap() const

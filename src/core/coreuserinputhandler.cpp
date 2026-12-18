@@ -20,6 +20,8 @@
 
 #include "coreuserinputhandler.h"
 
+#include <limits>
+
 #include <QRegularExpression>
 
 #include "ctcpparser.h"
@@ -171,7 +173,7 @@ void CoreUserInputHandler::handleCtcp(const BufferInfo& bufferInfo, const QStrin
 
     QString nick = msg.section(' ', 0, 0);
     QString ctcpTag = msg.section(' ', 1, 1).toUpper();
-    if (ctcpTag.isEmpty())
+    if (ctcpTag.isEmpty() || !network()->agentInputAllows("PRIVMSG", {nick}))
         return;
 
     QString message = msg.section(' ', 2);
@@ -344,11 +346,14 @@ void CoreUserInputHandler::handleJoin(const BufferInfo& bufferInfo, const QStrin
     if (params.count() > 1)
         keys = params[1].split(",");
 
-    int i;
-    for (i = 0; i < chans.count(); i++) {
-        if (!network()->isChannelName(chans[i]))
-            chans[i].prepend('#');
+    for (auto& channel : chans) {
+        if (!network()->isChannelName(channel))
+            channel.prepend('#');
+    }
+    if (!network()->agentInputAllows("JOIN", {chans.join(',')}))
+        return;
 
+    for (int i = 0; i < chans.count(); i++) {
         if (i < keys.count()) {
             network()->addChannelKey(chans[i], keys[i]);
         }
@@ -358,7 +363,7 @@ void CoreUserInputHandler::handleJoin(const BufferInfo& bufferInfo, const QStrin
     }
 
     static const char* cmd = "JOIN";
-    i = 0;
+    int i = 0;
     QStringList joinChans, joinKeys;
     int slicesize = chans.count();
     QList<QByteArray> encodedParams;
@@ -527,6 +532,8 @@ void CoreUserInputHandler::handleMe(const BufferInfo& bufferInfo, const QString&
 {
     if (bufferInfo.bufferName().isEmpty() || !bufferInfo.acceptsRegularMessages())
         return;  // server buffer
+    if (!network()->agentInputAllows("PRIVMSG", {bufferInfo.bufferName()}))
+        return;
     // FIXME make this a proper event
 
     // Split apart messages at line feeds.  The IRC protocol uses those to separate commands, so
@@ -556,6 +563,8 @@ void CoreUserInputHandler::handleMode(const BufferInfo& bufferInfo, const QStrin
     QStringList params = msg.split(' ', Qt::SkipEmptyParts);
     if (!params.isEmpty()) {
         if (params[0] == "-reset" && params.count() == 1) {
+            if (!network()->agentInputAllows("MODE", {network()->myNick()}))
+                return;
             network()->resetPersistentModes();
             emit displayMsg(NetworkInternalMessage(
                 Message::Info,
@@ -570,6 +579,8 @@ void CoreUserInputHandler::handleMode(const BufferInfo& bufferInfo, const QStrin
             // the current buffer is assumed to be the target.
             // If the current buffer returns no name (e.g. status buffer), assume target is us.
             params.prepend(!bufferInfo.bufferName().isEmpty() ? bufferInfo.bufferName() : network()->myNick());
+        if (!network()->agentInputAllows("MODE", params))
+            return;
         if (network()->isMyNick(params[0]) && params.count() == 2)
             network()->updateIssuedModes(params[1]);
     }
@@ -608,6 +619,8 @@ void CoreUserInputHandler::handleNick(const BufferInfo& bufferInfo, const QStrin
 void CoreUserInputHandler::handleNotice(const BufferInfo& bufferInfo, const QString& msg)
 {
     QString bufferName = msg.section(' ', 0, 0);
+    if (!network()->agentInputAllows("NOTICE", {bufferName}))
+        return;
     QList<QByteArray> params;
     // Split apart messages at line feeds.  The IRC protocol uses those to separate commands, so
     // they need to be split into multiple messages.
@@ -692,6 +705,8 @@ void CoreUserInputHandler::handleQuery(const BufferInfo& bufferInfo, const QStri
 {
     Q_UNUSED(bufferInfo)
     QString target = msg.section(' ', 0, 0);
+    if (!network()->agentInputAllows("PRIVMSG", {target}))
+        return;
     // Split apart messages at line feeds.  The IRC protocol uses those to separate commands, so
     // they need to be split into multiple messages.
     QStringList messages = msg.section(' ', 1).split(QChar::LineFeed);
@@ -748,6 +763,8 @@ void CoreUserInputHandler::handleSay(const BufferInfo& bufferInfo, const QString
 {
     if (bufferInfo.bufferName().isEmpty() || !bufferInfo.acceptsRegularMessages())
         return;  // server buffer
+    if (!network()->agentInputAllows("PRIVMSG", {bufferInfo.bufferName()}))
+        return;
 
     std::function<QByteArray(const QString&, const QString&)> encodeFunc =
         [this](const QString& target, const QString& message) -> QByteArray { return channelEncode(target, message); };
@@ -944,7 +961,7 @@ void CoreUserInputHandler::handleWait(const BufferInfo& bufferInfo, const QStrin
 
     bool ok;
     int delay = msg.left(splitPos).trimmed().toInt(&ok);
-    if (!ok)
+    if (!ok || delay < 0 || delay > std::numeric_limits<int>::max() / 1000)
         return;
 
     delay *= 1000;
@@ -1073,12 +1090,13 @@ void CoreUserInputHandler::timerEvent(QTimerEvent* event)
     BufferInfo bufferInfo = _delayedCommands[event->timerId()].bufferInfo;
     QString rawCommand = _delayedCommands[event->timerId()].command;
     _delayedCommands.remove(event->timerId());
+    killTimer(event->timerId());
     event->accept();
 
     // the stored command might be the result of an alias expansion, so we need to split it up again
     static const QRegularExpression commandSeparator(QStringLiteral(R"(; ?)"));
     QStringList commands = rawCommand.split(commandSeparator);
     for (const QString& command : commands) {
-        handleUserInput(bufferInfo, command);
+        network()->userInput(bufferInfo, command);
     }
 }

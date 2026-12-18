@@ -44,7 +44,7 @@
 // Default LDAP server port.
 constexpr int DEFAULT_LDAP_PORT = 389;
 
-class LdapAuthenticator : public Authenticator
+class CORE_EXPORT LdapAuthenticator : public Authenticator
 {
     Q_OBJECT
 

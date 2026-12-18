@@ -250,6 +250,7 @@ public slots:
     bool forceDisconnect(int msecs = 1000);
 
     void userInput(const BufferInfo& bufferInfo, QString msg);
+    bool agentInputAllows(const QString& command, const QStringList& parameters);
 
     /**
      * Sends the raw (encoded) line, adding to the queue if needed, optionally with higher priority.
