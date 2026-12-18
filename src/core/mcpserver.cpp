@@ -629,7 +629,8 @@ void McpServer::reapIdleConnections()
     for (auto it = _clients.begin(); it != _clients.end(); ++it) {
         ClientConnection& conn = it.value();
         if (!conn.responded) {
-            if (requestDeadlineExpired(conn)) {
+            const auto& idleClock = conn.headersParsed ? conn.lastActivity : conn.connectedAt;
+            if (idleClock.hasExpired(_requestTimeoutMs) || requestDeadlineExpired(conn)) {
                 conn.responded = true;
                 conn.lastActivity.restart();
                 timedOut.append(it.key());
@@ -766,16 +767,11 @@ bool McpServer::parseHttpHeaders(ClientConnection& conn, const QByteArray& heade
 
 bool McpServer::requestDeadlineExpired(const ClientConnection& conn) const
 {
-    if (_requestTimeoutMs <= 0)
-        return false;
-    if (!conn.headersParsed)
-        return conn.connectedAt.hasExpired(_requestTimeoutMs);
-
-    // Allow active uploads longer than one idle interval, while bounding
-    // the entire connection lifetime regardless of continued input.
+    // Apply the full request deadline independently of the periodic idle
+    // check. A ready-read callback may deliver data already in the socket
+    // before the idle check gets its turn on the event loop.
     constexpr qint64 maxRequestIntervals = 4;
-    return conn.lastActivity.hasExpired(_requestTimeoutMs)
-           || conn.connectedAt.hasExpired(maxRequestIntervals * _requestTimeoutMs);
+    return _requestTimeoutMs > 0 && conn.connectedAt.hasExpired(maxRequestIntervals * _requestTimeoutMs);
 }
 
 void McpServer::onReadyRead()
