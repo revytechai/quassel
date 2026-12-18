@@ -107,6 +107,7 @@ jobs:
           cmake \
           gettext \
           git \
+          libargon2-dev \
           libboost-dev \
           libgtest-dev \
           libssl-dev \
@@ -178,6 +179,7 @@ jobs:
           cmake \
           gettext \
           git \
+          libargon2-dev \
           libboost-dev \
           libgtest-dev \
           libqt6sql6-psql \
@@ -235,6 +237,7 @@ jobs:
       run: |
         pacman -Syu --noconfirm
         pacman -S --noconfirm --needed \
+          argon2 \
           boost \
           ccache \
           cmake \
@@ -308,7 +311,7 @@ jobs:
       # If Homebrew begins failing in the future due to out-of-date versions,
       # it can be re-enabled here as follows...
       # run: brew update && [below command]
-      run: brew install boost ccache qt qtwebengine
+      run: brew install argon2 boost ccache qt qtwebengine
 
     - name: Setup ccache
       uses: hendrikmuhs/ccache-action@v1.2

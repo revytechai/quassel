@@ -223,10 +223,14 @@ bool PostgreSqlStorage::beginSchemaUpgrade(QSqlDatabase& db)
 
 UserId PostgreSqlStorage::addUser(const QString& user, const QString& password, const QString& authenticator)
 {
+    const auto hash = hashPassword(password);
+    if (hash.isEmpty())
+        return {};
+
     QSqlQuery query(logDb());
     query.prepare(queryString("insert_quasseluser"));
     query.bindValue(":username", user);
-    query.bindValue(":password", hashPassword(password));
+    query.bindValue(":password", hash);
     query.bindValue(":hashversion", Storage::HashVersion::Latest);
     query.bindValue(":authenticator", authenticator);
     safeExec(query);
@@ -241,14 +245,31 @@ UserId PostgreSqlStorage::addUser(const QString& user, const QString& password, 
 
 bool PostgreSqlStorage::updateUser(UserId user, const QString& password)
 {
+    const auto hash = hashPassword(password);
+    if (hash.isEmpty())
+        return false;
+
     QSqlQuery query(logDb());
     query.prepare(queryString("update_userpassword"));
     query.bindValue(":userid", user.toInt());
-    query.bindValue(":password", hashPassword(password));
+    query.bindValue(":password", hash);
     query.bindValue(":hashversion", Storage::HashVersion::Latest);
     safeExec(query);
     watchQuery(query);
     return query.numRowsAffected() != 0;
+}
+
+void PostgreSqlStorage::upgradePasswordHash(UserId user, const QString& oldHash, HashVersion oldVersion, const QString& newHash)
+{
+    QSqlQuery query(logDb());
+    query.prepare(queryString("upgrade_userpassword"));
+    query.bindValue(":userid", user.toInt());
+    query.bindValue(":oldversion", oldVersion);
+    query.bindValue(":oldhash", oldHash);
+    query.bindValue(":password", newHash);
+    query.bindValue(":hashversion", Storage::HashVersion::Latest);
+    safeExec(query);
+    watchQuery(query);
 }
 
 void PostgreSqlStorage::renameUser(UserId user, const QString& newName)

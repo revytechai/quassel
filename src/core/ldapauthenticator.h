@@ -28,6 +28,8 @@
 
 #pragma once
 
+#include <QDeadlineTimer>
+
 #include "authenticator.h"
 #include "core.h"
 
@@ -68,7 +70,7 @@ public slots:
 
 protected:
     void setAuthProperties(const QVariantMap& properties, const QProcessEnvironment& environment, bool loadFromEnvironment);
-    bool ldapConnect();
+    bool ldapConnect(QDeadlineTimer deadline);
     void ldapDisconnect();
     bool ldapAuth(const QString& username, const QString& password);
 
@@ -79,6 +81,8 @@ protected:
     QString baseDN() const { return _baseDN; }
 
 private:
+    bool setOperationDeadline(QDeadlineTimer deadline);
+
     QString _hostName;
     int _port;
     QString _bindDN;

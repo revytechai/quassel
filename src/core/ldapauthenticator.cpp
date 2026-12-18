@@ -28,6 +28,8 @@
 
 #include "ldapauthenticator.h"
 
+#include <memory>
+
 #include <QUrl>
 
 #include "ldapescaper.h"
@@ -42,6 +44,10 @@
 #else*/
 #include <ldap.h>
 //#endif
+
+namespace {
+constexpr int ldapDeadlineMs = 10'000;
+}
 
 LdapAuthenticator::LdapAuthenticator(QObject* parent)
     : Authenticator(parent)
@@ -117,8 +123,17 @@ void LdapAuthenticator::setAuthProperties(const QVariantMap& properties, const Q
 // through the default core method.
 UserId LdapAuthenticator::validateUser(const QString& username, const QString& password)
 {
-    bool result = ldapAuth(username, password);
-    if (!result) {
+    // Each login operates on its own LDAP handle. A bind changes the
+    // authorization identity of the handle and must not race another login.
+    LdapAuthenticator request;
+    request._hostName = _hostName;
+    request._port = _port;
+    request._bindDN = _bindDN;
+    request._baseDN = _baseDN;
+    request._filter = _filter;
+    request._bindPassword = _bindPassword;
+    request._uidAttribute = _uidAttribute;
+    if (!request.ldapAuth(username, password)) {
         return {};
     }
 
@@ -133,18 +148,20 @@ UserId LdapAuthenticator::validateUser(const QString& username, const QString& p
     // cross-check to confirm we're using the right auth provider.
     UserId quasselId = Core::getUserId(lUsername);
     if (!quasselId.isValid()) {
-        return Core::addUser(lUsername, QString(), backendId());
+        quasselId = Core::addUser(lUsername, QString(), backendId());
+        if (!quasselId.isValid())
+            quasselId = Core::getUserId(lUsername);
     }
-    else if (!(Core::checkAuthProvider(quasselId, backendId()))) {
-        return 0;
-    }
+    if (!quasselId.isValid() || !Core::checkAuthProvider(quasselId, backendId()))
+        return {};
     return quasselId;
 }
 
 bool LdapAuthenticator::setup(const QVariantMap& settings, const QProcessEnvironment& environment, bool loadFromEnvironment)
 {
     setAuthProperties(settings, environment, loadFromEnvironment);
-    bool status = ldapConnect();
+    const bool status = ldapConnect(QDeadlineTimer(ldapDeadlineMs));
+    ldapDisconnect();
     return status;
 }
 
@@ -152,7 +169,8 @@ Authenticator::State LdapAuthenticator::init(const QVariantMap& settings, const 
 {
     setAuthProperties(settings, environment, loadFromEnvironment);
 
-    bool status = ldapConnect();
+    const bool status = ldapConnect(QDeadlineTimer(ldapDeadlineMs));
+    ldapDisconnect();
     if (!status) {
         qInfo() << qPrintable(backendId()) << "authenticator cannot connect.";
         return NotAvailable;
@@ -163,7 +181,7 @@ Authenticator::State LdapAuthenticator::init(const QVariantMap& settings, const 
 }
 
 // Method based on abustany LDAP quassel patch.
-bool LdapAuthenticator::ldapConnect()
+bool LdapAuthenticator::ldapConnect(QDeadlineTimer deadline)
 {
     ldapDisconnect();
 
@@ -190,12 +208,10 @@ bool LdapAuthenticator::ldapConnect()
     const int version = LDAP_VERSION3;
     const int requireCertificate = LDAP_OPT_X_TLS_DEMAND;
     const int clientContext = 0;
-    const timeval timeout{10, 0};
     // Do not follow referrals to endpoints outside this TLS configuration.
     if (ldap_set_option(_connection, LDAP_OPT_PROTOCOL_VERSION, &version) != LDAP_OPT_SUCCESS
         || ldap_set_option(_connection, LDAP_OPT_REFERRALS, LDAP_OPT_OFF) != LDAP_OPT_SUCCESS
-        || ldap_set_option(_connection, LDAP_OPT_NETWORK_TIMEOUT, &timeout) != LDAP_OPT_SUCCESS
-        || ldap_set_option(_connection, LDAP_OPT_TIMEOUT, &timeout) != LDAP_OPT_SUCCESS
+        || !setOperationDeadline(deadline)
         || ldap_set_option(_connection, LDAP_OPT_X_TLS_REQUIRE_CERT, &requireCertificate) != LDAP_OPT_SUCCESS
         || ldap_set_option(_connection, LDAP_OPT_X_TLS_NEWCTX, &clientContext) != LDAP_OPT_SUCCESS) {
         qWarning() << "Could not enforce verified LDAP TLS";
@@ -224,6 +240,16 @@ bool LdapAuthenticator::ldapConnect()
     return true;
 }
 
+bool LdapAuthenticator::setOperationDeadline(QDeadlineTimer deadline)
+{
+    const auto remainingMs = deadline.remainingTime();
+    if (remainingMs <= 0)
+        return false;
+    const timeval timeout{static_cast<long>(remainingMs / 1000), static_cast<int>((remainingMs % 1000) * 1000)};
+    return ldap_set_option(_connection, LDAP_OPT_NETWORK_TIMEOUT, &timeout) == LDAP_OPT_SUCCESS
+           && ldap_set_option(_connection, LDAP_OPT_TIMEOUT, &timeout) == LDAP_OPT_SUCCESS;
+}
+
 void LdapAuthenticator::ldapDisconnect()
 {
     if (_connection == nullptr) {
@@ -240,14 +266,9 @@ bool LdapAuthenticator::ldapAuth(const QString& username, const QString& passwor
         return false;
     }
 
-    int res;
-
-    // Attempt to establish a connection.
-    if (_connection == nullptr) {
-        if (!ldapConnect()) {
-            return false;
-        }
-    }
+    const QDeadlineTimer deadline(ldapDeadlineMs);
+    if (!ldapConnect(deadline) || !setOperationDeadline(deadline))
+        return false;
 
     struct berval cred;
 
@@ -260,7 +281,7 @@ bool LdapAuthenticator::ldapAuth(const QString& username, const QString& passwor
     cred.bv_val = (bindPassword.size() > 0 ? bindPassword.data() : nullptr);
     cred.bv_len = bindPassword.size();
 
-    res = ldap_sasl_bind_s(_connection, bindDN.size() > 0 ? bindDN.constData() : nullptr, LDAP_SASL_SIMPLE, &cred, nullptr, nullptr, nullptr);
+    int res = ldap_sasl_bind_s(_connection, bindDN.size() > 0 ? bindDN.constData() : nullptr, LDAP_SASL_SIMPLE, &cred, nullptr, nullptr, nullptr);
 
     if (res != LDAP_SUCCESS) {
         qWarning() << "Refusing connection from" << username << "(LDAP bind failed:" << ldap_err2string(res) << ")";
@@ -268,7 +289,10 @@ bool LdapAuthenticator::ldapAuth(const QString& username, const QString& passwor
         return false;
     }
 
-    LDAPMessage *msg = nullptr, *entry = nullptr;
+    if (!setOperationDeadline(deadline))
+        return false;
+
+    LDAPMessage* msg = nullptr;
 
     const QByteArray ldapQuery = "(&(" + uidAttribute + '=' + LdapEscaper::escapeQuery(username).toLatin1() + ")" + _filter.toLocal8Bit() + ")";
 
@@ -284,37 +308,36 @@ bool LdapAuthenticator::ldapAuth(const QString& username, const QString& passwor
                             0,
                             &msg);
 
-    if (res != LDAP_SUCCESS) {
+    const std::unique_ptr<LDAPMessage, decltype(&ldap_msgfree)> result(msg, ldap_msgfree);
+    if (res != LDAP_SUCCESS || !result) {
         qWarning() << "Refusing connection from" << username << "(LDAP search failed:" << ldap_err2string(res) << ")";
         return false;
     }
 
     if (ldap_count_entries(_connection, msg) > 1) {
         qWarning() << "Refusing connection from" << username << "(LDAP search returned more than one result)";
-        ldap_msgfree(msg);
         return false;
     }
 
-    entry = ldap_first_entry(_connection, msg);
+    auto* entry = ldap_first_entry(_connection, msg);
 
     if (entry == nullptr) {
         qWarning() << "Refusing connection from" << username << "(LDAP search returned no results)";
-        ldap_msgfree(msg);
         return false;
     }
 
     QByteArray passwordArray = password.toLocal8Bit();
     cred.bv_val = passwordArray.data();
-    cred.bv_len = password.size();
+    cred.bv_len = passwordArray.size();
 
-    char* userDN = ldap_get_dn(_connection, entry);
+    const std::unique_ptr<char, decltype(&ldap_memfree)> userDN(ldap_get_dn(_connection, entry), ldap_memfree);
+    if (!userDN || !setOperationDeadline(deadline))
+        return false;
 
-    res = ldap_sasl_bind_s(_connection, userDN, LDAP_SASL_SIMPLE, &cred, nullptr, nullptr, nullptr);
+    res = ldap_sasl_bind_s(_connection, userDN.get(), LDAP_SASL_SIMPLE, &cred, nullptr, nullptr, nullptr);
 
     if (res != LDAP_SUCCESS) {
         qWarning() << "Refusing connection from" << username << "(LDAP authentication failed)";
-        ldap_memfree(userDN);
-        ldap_msgfree(msg);
         return false;
     }
 
@@ -322,7 +345,5 @@ bool LdapAuthenticator::ldapAuth(const QString& username, const QString& passwor
     // but it would be easy to re-add if someone wants this feature.
     // Ben Rosser <bjr@acm.jhu.edu> (12/23/15).
 
-    ldap_memfree(userDN);
-    ldap_msgfree(msg);
-    return true;
+    return !deadline.hasExpired();
 }

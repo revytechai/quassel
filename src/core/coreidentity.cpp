@@ -20,6 +20,7 @@
 
 #include "coreidentity.h"
 
+#include "coresession.h"
 #include "signalproxy.h"
 
 CoreIdentity::CoreIdentity(IdentityId id, QObject* parent)
@@ -54,6 +55,12 @@ void CoreIdentity::synchronize(SignalProxy* proxy)
     proxy->synchronize(&_certManager);
 }
 
+bool CoreIdentity::allowClientUpdates() const
+{
+    const auto* session = qobject_cast<CoreSession*>(parent());
+    return Identity::allowClientUpdates() && (!session || session->canModifyNetworks());
+}
+
 void CoreIdentity::setSslKey(const QByteArray& encoded)
 {
     QSslKey key(encoded, QSsl::Rsa);
@@ -78,6 +85,11 @@ CoreCertManager::CoreCertManager(CoreIdentity* identity)
     , _identity(identity)
 {
     setAllowClientUpdates(true);
+}
+
+bool CoreCertManager::allowClientUpdates() const
+{
+    return CertManager::allowClientUpdates() && _identity->allowClientUpdates();
 }
 
 void CoreCertManager::setId(IdentityId id)

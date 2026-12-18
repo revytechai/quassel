@@ -49,6 +49,7 @@ private:
     void handle(const Protocol::SetupData& msg) override;
     void handle(const Protocol::Login& msg) override;
 
+    void finishLogin(const QString& userName, UserId uid);
     void setPeer(RemotePeer* peer);
     void startSsl();
 
@@ -76,4 +77,5 @@ private:
     quint8 _connectionFeatures;
     QVector<PeerFactory::ProtoDescriptor> _supportedProtos;
     QTimer* _handshakeTimer;
+    bool _loginPending{false};
 };

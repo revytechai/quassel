@@ -321,6 +321,7 @@ void CoreSession::setBufferCipher(NetworkId id, const QString& bufferName, const
 struct CoreSession::AgentInput
 {
     AgentPolicy policy;
+    const CoreNetwork& network;
     bool denied{false};
 };
 
@@ -331,32 +332,68 @@ bool CoreSession::processUserInput(CoreNetwork& network, const BufferInfo& buffe
         return true;
     }
 
-    AgentInput context{Core::agentPolicy(user())};
+    AgentInput context{Core::agentPolicy(user()), network};
     if (context.policy.readOnly) {
         emit displayStatusMsg(network.networkName(), tr("Action denied: Agent account is configured as read-only."));
         return false;
     }
 
-    // Admit the request before any handler changes local state. Destination
-    // and operation checks still apply to all commands the request emits.
-    const auto limit = context.policy.maxMessagesPerMinute;
-    if (limit > 0) {
-        const qint64 now = QDateTime::currentMSecsSinceEpoch();
-        while (!_agentMsgTimestampsMs.isEmpty() && (now - _agentMsgTimestampsMs.head()) > 60000)
-            _agentMsgTimestampsMs.dequeue();
-        if (_agentMsgTimestampsMs.size() >= limit) {
-            emit displayStatusMsg(network.networkName(),
-                                  tr("Action denied: Outbound message rate limit (%1 msgs/min) exceeded.").arg(limit));
-            return false;
-        }
-        _agentMsgTimestampsMs.enqueue(now);
-    }
+    // Reject a request with no remaining budget before a handler can change
+    // local state. Charge each encoded IRC line as it is admitted.
+    if (!checkAgentRateLimit(network, context.policy.maxMessagesPerMinute, 0))
+        return false;
 
     // Aliases and cross-network commands can send through other networks in
     // this session. Keep the policy in scope until their synchronous work ends.
     const QScopedValueRollback inputScope(_agentInput, &context);
     network.userInputHandler()->handleUserInput(bufferInfo, input);
     return !context.denied;
+}
+
+bool CoreSession::agentInputDenied() const
+{
+    return _agentInput && _agentInput->denied;
+}
+
+bool CoreSession::canProcessAgentCommand()
+{
+    return admitAgentLines(0);
+}
+
+bool CoreSession::admitAgentLines(qsizetype count)
+{
+    if (!_agentInput)
+        return true;
+    if (agentInputDenied())
+        return false;
+    if (checkAgentRateLimit(_agentInput->network, _agentInput->policy.maxMessagesPerMinute, count))
+        return true;
+    markAgentInputDenied();
+    return false;
+}
+
+bool CoreSession::checkAgentRateLimit(const CoreNetwork& network, int limit, qsizetype lineCount)
+{
+    if (limit <= 0)
+        return true;
+    if (!_agentRateClock.isValid())
+        _agentRateClock.start();
+    const auto now = _agentRateClock.elapsed();
+    while (!_agentMsgTimestampsMs.isEmpty() && now - _agentMsgTimestampsMs.head() >= 60'000)
+        _agentMsgTimestampsMs.dequeue();
+    if (std::max(qsizetype{1}, lineCount) > limit - _agentMsgTimestampsMs.size()) {
+        emit displayStatusMsg(network.networkName(),
+                              tr("Action denied: Outbound message rate limit (%1 msgs/min) exceeded.").arg(limit));
+        return false;
+    }
+    for (qsizetype line = 0; line < lineCount; ++line)
+        _agentMsgTimestampsMs.enqueue(now);
+    return true;
+}
+
+bool CoreSession::canControlIrcConnection() const
+{
+    return Core::accountType(user()) != AccountType::Agent || !Core::agentPolicy(user()).readOnly;
 }
 
 const AgentPolicy* CoreSession::activeAgentInputPolicy() const
@@ -609,7 +646,7 @@ Protocol::SessionState CoreSession::sessionState() const
 /*** Identity Handling ***/
 void CoreSession::createIdentity(const Identity& identity, const QVariantMap& additional)
 {
-    if (Core::accountType(user()) == AccountType::Agent && !Core::agentPolicy(user()).allowNetworkModification) {
+    if (!canModifyNetworks()) {
         qWarning() << "Agent not permitted to create identity:" << user();
         return;
     }
@@ -658,7 +695,7 @@ void CoreSession::updateIdentityBySender()
 
 void CoreSession::removeIdentity(IdentityId id)
 {
-    if (Core::accountType(user()) == AccountType::Agent && !Core::agentPolicy(user()).allowNetworkModification) {
+    if (!canModifyNetworks()) {
         qWarning() << "Agent not permitted to remove identity:" << user();
         return;
     }

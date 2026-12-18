@@ -20,6 +20,7 @@
 
 #include "testglobal.h"
 
+#include <QCryptographicHash>
 #include <QRegularExpression>
 #include <QScopeGuard>
 #include <QSqlDatabase>
@@ -79,6 +80,42 @@ TEST_F(SqliteStorageTest, setupInitAndValidateUser)
               Core::getUserSetting(userId, "integration/test-setting").toString());
 
     expectNetworkEncodingRoundTrip(userId);
+}
+
+TEST_F(SqliteStorageTest, upgradesLegacyDatabasePasswordsOnSuccessfulLogin)
+{
+    const auto connections = QSqlDatabase::connectionNames().filter(QStringLiteral("quassel_QSQLITE_con_"));
+    ASSERT_EQ(connections.size(), 1);
+    const auto db = QSqlDatabase::database(connections.first());
+    const auto name = QStringLiteral("legacy-%1").arg(QUuid::createUuid().toString(QUuid::Id128));
+    const auto password = QUuid::createUuid().toString(QUuid::Id128) + QStringLiteral("世界");
+    const auto salt = QUuid::createUuid().toString(QUuid::Id128);
+    const auto uid = Core::addUser(name, password);
+    ASSERT_TRUE(uid.isValid());
+
+    for (const auto version : {Storage::Sha1, Storage::Sha2_512}) {
+        const auto legacyHash = version == Storage::Sha1
+            ? QString::fromLatin1(QCryptographicHash::hash(password.toUtf8(), QCryptographicHash::Sha1).toHex())
+            : QString::fromLatin1(QCryptographicHash::hash((password + salt).toUtf8(), QCryptographicHash::Sha512).toHex()) + ':' + salt;
+        QSqlQuery replace(db);
+        ASSERT_TRUE(replace.prepare("UPDATE quasseluser SET password = :hash, hashversion = :version WHERE userid = :id"));
+        replace.bindValue(":id", uid.toInt());
+        replace.bindValue(":hash", legacyHash);
+        replace.bindValue(":version", version);
+        ASSERT_TRUE(replace.exec());
+
+        EXPECT_FALSE(Core::validateUser(name, QUuid::createUuid().toString(QUuid::Id128)).isValid());
+        EXPECT_EQ(uid, Core::validateUser(name, password));
+        EXPECT_EQ(uid, Core::validateUser(name, password));
+
+        QSqlQuery select(db);
+        ASSERT_TRUE(select.prepare("SELECT password, hashversion FROM quasseluser WHERE userid = :id"));
+        select.bindValue(":id", uid.toInt());
+        ASSERT_TRUE(select.exec());
+        ASSERT_TRUE(select.next());
+        EXPECT_TRUE(select.value(0).toString().startsWith("$argon2id$"));
+        EXPECT_EQ(select.value(1).toInt(), Storage::Argon2id);
+    }
 }
 
 TEST_F(SqliteStorageTest, removesConnectionWhenWorkerFinishes)

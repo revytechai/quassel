@@ -23,6 +23,7 @@
 #include <algorithm>
 
 #include <QCoreApplication>
+#include <QPromise>
 #include <QRandomGenerator>
 
 #include "coreauthhandler.h"
@@ -83,11 +84,14 @@ Core::Core()
     _server.setParent(this);
     _v6server.setParent(this);
     _storageSyncTimer.setParent(this);
+    _nativeLoginPool.setMaxThreadCount(2);
+    _nativeLoginPool.setExpiryTimeout(-1);
 }
 
 Core::~Core()
 {
     qDeleteAll(_connectingClients);
+    _nativeLoginPool.waitForDone();
     qDeleteAll(_sessions);
     syncStorage();
 }
@@ -823,6 +827,50 @@ void Core::incomingConnection()
             stopListening(tr("Closing server for basic setup."));
         }
     }
+}
+
+QFuture<UserId> Core::beginNativeLogin(const QHostAddress& address, const QString& userName, const QString& password)
+{
+    constexpr qint64 windowMs = 60'000;
+    constexpr int maxAttemptsPerAddress = 12;
+    constexpr int maxTotalAttempts = 120;
+
+    bool isIpv4 = false;
+    const auto ipv4 = address.toIPv4Address(&isIpv4);
+    const QHostAddress source = isIpv4 ? QHostAddress(ipv4) : address;
+    if (!_nativeLoginClock.isValid())
+        _nativeLoginClock.start();
+    const auto now = _nativeLoginClock.elapsed();
+    while (!_nativeLoginAttempts.isEmpty() && now - _nativeLoginAttempts.head().first >= windowMs) {
+        const auto oldestAddress = _nativeLoginAttempts.dequeue().second;
+        auto count = _nativeLoginAttemptsByAddress.find(oldestAddress);
+        if (--count.value() == 0)
+            _nativeLoginAttemptsByAddress.erase(count);
+    }
+    if (_nativeLoginAttempts.size() >= maxTotalAttempts || _nativeLoginAttemptsByAddress.value(source) >= maxAttemptsPerAddress)
+        return {};
+
+    // There is no pending work queue. Each running worker can hold at most
+    // one login, including its password, until the provider returns.
+    auto promise = std::make_shared<QPromise<UserId>>();
+    promise->start();
+    auto future = promise->future();
+    if (!_nativeLoginPool.tryStart([this, userName, password, promise] {
+            UserId uid;
+            const auto databaseUser = _storage->getUserId(userName);
+            if (databaseUser.isValid() && _storage->getUserAuthenticator(databaseUser) == "Database")
+                uid = _storage->validateUser(userName, password);
+            if (!uid.isValid() && _authenticator->backendId() != "Database")
+                uid = _authenticator->validateUser(userName, password);
+            promise->addResult(uid);
+            promise->finish();
+        })) {
+        return {};
+    }
+
+    _nativeLoginAttempts.enqueue({now, source});
+    ++_nativeLoginAttemptsByAddress[source];
+    return future;
 }
 
 // Potentially called during the initialization phase (before handing the connection off to the session)

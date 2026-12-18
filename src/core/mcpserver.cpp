@@ -629,9 +629,7 @@ void McpServer::reapIdleConnections()
     for (auto it = _clients.begin(); it != _clients.end(); ++it) {
         ClientConnection& conn = it.value();
         if (!conn.responded) {
-            const bool headerTimedOut = !conn.headersParsed && conn.connectedAt.elapsed() >= _requestTimeoutMs;
-            const bool bodyTimedOut = conn.headersParsed && conn.lastActivity.elapsed() >= _requestTimeoutMs;
-            if (headerTimedOut || bodyTimedOut) {
+            if (requestDeadlineExpired(conn)) {
                 conn.responded = true;
                 conn.lastActivity.restart();
                 timedOut.append(it.key());
@@ -766,6 +764,11 @@ bool McpServer::parseHttpHeaders(ClientConnection& conn, const QByteArray& heade
     return true;
 }
 
+bool McpServer::requestDeadlineExpired(const ClientConnection& conn) const
+{
+    return _requestTimeoutMs > 0 && conn.connectedAt.hasExpired(_requestTimeoutMs);
+}
+
 void McpServer::onReadyRead()
 {
     auto* socket = qobject_cast<QTcpSocket*>(sender());
@@ -782,7 +785,14 @@ void McpServer::onReadyRead()
         return;
     }
 
-    conn.lastActivity.restart();
+    if (requestDeadlineExpired(conn)) {
+        conn.responded = true;
+        conn.lastActivity.restart();
+        respond(conn, 408, "Request Timeout", "application/json",
+                "{\"error\":\"Request Timeout: Client did not complete request in time.\"}");
+        return;
+    }
+
     conn.readBuffer.append(socket->readAll());
 
     if (!conn.headersParsed) {

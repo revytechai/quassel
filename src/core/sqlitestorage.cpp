@@ -189,6 +189,10 @@ bool SqliteStorage::readSchemaUpgradeCheckpoint(const QSqlDatabase& db, int inst
 
 UserId SqliteStorage::addUser(const QString& user, const QString& password, const QString& authenticator)
 {
+    const auto hash = hashPassword(password);
+    if (hash.isEmpty())
+        return {};
+
     QSqlDatabase db = logDb();
     UserId uid;
 
@@ -200,7 +204,7 @@ UserId SqliteStorage::addUser(const QString& user, const QString& password, cons
         QSqlQuery query(db);
         query.prepare(queryString("insert_quasseluser"));
         query.bindValue(":username", user);
-        query.bindValue(":password", hashPassword(password));
+        query.bindValue(":password", hash);
         query.bindValue(":hashversion", Storage::HashVersion::Latest);
         query.bindValue(":authenticator", authenticator);
         lockForWrite();
@@ -223,6 +227,10 @@ UserId SqliteStorage::addUser(const QString& user, const QString& password, cons
 
 bool SqliteStorage::updateUser(UserId user, const QString& password)
 {
+    const auto hash = hashPassword(password);
+    if (hash.isEmpty())
+        return false;
+
     QSqlDatabase db = logDb();
     bool success = false;
 
@@ -231,7 +239,7 @@ bool SqliteStorage::updateUser(UserId user, const QString& password)
         QSqlQuery query(db);
         query.prepare(queryString("update_userpassword"));
         query.bindValue(":userid", user.toInt());
-        query.bindValue(":password", hashPassword(password));
+        query.bindValue(":password", hash);
         query.bindValue(":hashversion", Storage::HashVersion::Latest);
         lockForWrite();
         safeExec(query);
@@ -240,6 +248,22 @@ bool SqliteStorage::updateUser(UserId user, const QString& password)
     }
     unlock();
     return success;
+}
+
+void SqliteStorage::upgradePasswordHash(UserId user, const QString& oldHash, HashVersion oldVersion, const QString& newHash)
+{
+    lockForWrite();
+    {
+        QSqlQuery query(logDb());
+        query.prepare(queryString("upgrade_userpassword"));
+        query.bindValue(":userid", user.toInt());
+        query.bindValue(":oldversion", oldVersion);
+        query.bindValue(":oldhash", oldHash);
+        query.bindValue(":password", newHash);
+        query.bindValue(":hashversion", Storage::HashVersion::Latest);
+        safeExec(query);
+    }
+    unlock();
 }
 
 void SqliteStorage::renameUser(UserId user, const QString& newName)

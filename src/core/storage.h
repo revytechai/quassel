@@ -50,9 +50,10 @@ public:
 
     enum HashVersion
     {
-        Sha1,
-        Sha2_512,
-        Latest = Sha2_512
+        Sha1 = 0,
+        Sha2_512 = 1,
+        Argon2id = 2,
+        Latest = Argon2id
 
     };
 
@@ -594,7 +595,7 @@ private:
     QString hashPasswordSha1(const QString& password);
     bool checkHashedPasswordSha1(const QString& password, const QString& hashedPassword);
 
-    QString hashPasswordSha2_512(const QString& password);
     bool checkHashedPasswordSha2_512(const QString& password, const QString& hashedPassword);
     QString sha2_512(const QString& input);
+    virtual void upgradePasswordHash(UserId user, const QString& oldHash, HashVersion oldVersion, const QString& newHash) = 0;
 };

@@ -43,6 +43,8 @@ void CoreUserInputHandler::handleUserInput(const BufferInfo& bufferInfo, const Q
     AliasManager::CommandList list = coreSession()->aliasManager().processInput(bufferInfo, msg);
 
     for (int i = 0; i < list.count(); i++) {
+        if (!coreSession()->canProcessAgentCommand())
+            break;
         QString cmd = list.at(i).second.section(' ', 0, 0).remove(0, 1).toUpper();
         QString payload = list.at(i).second.section(' ', 1);
         if (coreSession()->activeAgentInputPolicy()) {
@@ -364,20 +366,24 @@ void CoreUserInputHandler::handleJoin(const BufferInfo& bufferInfo, const QStrin
     if (!network()->agentInputAllows("JOIN", {chans.join(',')}))
         return;
 
-    for (int i = 0; i < chans.count(); i++) {
-        if (i < keys.count()) {
-            network()->addChannelKey(chans[i], keys[i]);
+    const auto updateChannelKeys = [&] {
+        for (int i = 0; i < chans.count(); ++i) {
+            if (i < keys.count())
+                network()->addChannelKey(chans[i], keys[i]);
+            else
+                network()->removeChannelKey(chans[i]);
         }
-        else {
-            network()->removeChannelKey(chans[i]);
-        }
-    }
+    };
+    const bool fromAgent = coreSession()->activeAgentInputPolicy();
+    if (!fromAgent)
+        updateChannelKeys();
 
     static const char* cmd = "JOIN";
     int i = 0;
     QStringList joinChans, joinKeys;
     int slicesize = chans.count();
     QList<QByteArray> encodedParams;
+    QList<QList<QByteArray>> encodedJoins;
 
     // go through all to-be-joined channels and (re)build the join list
     while (i < chans.count()) {
@@ -394,7 +400,10 @@ void CoreUserInputHandler::handleJoin(const BufferInfo& bufferInfo, const QStrin
             encodedParams = serverEncode(params);
             // check if it fits in one command
             if (lastParamOverrun(cmd, encodedParams) == 0) {
-                emit putCmd(cmd, encodedParams);
+                if (fromAgent)
+                    encodedJoins.append(encodedParams);
+                else
+                    emit putCmd(cmd, encodedParams);
             }
             else if (slicesize > 1) {
                 // back to start of slice, try again with half the amount of channels
@@ -404,6 +413,11 @@ void CoreUserInputHandler::handleJoin(const BufferInfo& bufferInfo, const QStrin
             joinChans.clear();
             joinKeys.clear();
         }
+    }
+    if (fromAgent && !encodedJoins.isEmpty()) {
+        emit putCmd(cmd, encodedJoins);
+        if (!coreSession()->agentInputDenied())
+            updateChannelKeys();
     }
 }
 
@@ -555,7 +569,9 @@ void CoreUserInputHandler::handleMe(const BufferInfo& bufferInfo, const QString&
 
     for (const auto& message : messages) {
         // Handle each separated message independently
-        coreNetwork()->coreSession()->ctcpParser()->query(coreNetwork(), bufferInfo.bufferName(), "ACTION", message);
+        coreSession()->ctcpParser()->query(coreNetwork(), bufferInfo.bufferName(), "ACTION", message);
+        if (coreSession()->agentInputDenied())
+            break;
         if (!network()->capEnabled(IrcCap::ECHO_MESSAGE)) {
             emit displayMsg(NetworkInternalMessage(
                 Message::Action,
@@ -644,6 +660,8 @@ void CoreUserInputHandler::handleNotice(const BufferInfo& bufferInfo, const QStr
         params.clear();
         params << serverEncode(bufferName) << channelEncode(bufferInfo.bufferName(), message);
         emit putCmd("NOTICE", params);
+        if (coreSession()->agentInputDenied())
+            break;
         if (!network()->capEnabled(IrcCap::ECHO_MESSAGE)) {
             emit displayMsg(NetworkInternalMessage(
                 Message::Notice,
@@ -738,6 +756,9 @@ void CoreUserInputHandler::handleQuery(const BufferInfo& bufferInfo, const QStri
             // handleMsg is a no-op if message is empty
         }
         else {
+            handleMsg(bufferInfo, target + " " + message);
+            if (coreSession()->agentInputDenied())
+                break;
             if (!network()->capEnabled(IrcCap::ECHO_MESSAGE)) {
                 emit displayMsg(NetworkInternalMessage(
                     Message::Plain,
@@ -748,8 +769,6 @@ void CoreUserInputHandler::handleQuery(const BufferInfo& bufferInfo, const QStri
                     Message::Self
                 ));
             }
-            // handleMsg needs the target specified at the beginning of the message
-            handleMsg(bufferInfo, target + " " + message);
         }
     }
 }
@@ -793,6 +812,8 @@ void CoreUserInputHandler::handleSay(const BufferInfo& bufferInfo, const QString
 #else
         putPrivmsg(bufferInfo.bufferName(), message, encodeFunc);
 #endif
+        if (coreSession()->agentInputDenied())
+            break;
         if (!network()->capEnabled(IrcCap::ECHO_MESSAGE)) {
             emit displayMsg(NetworkInternalMessage(
                 Message::Plain,

@@ -83,7 +83,7 @@ public:
     virtual const QMetaObject* syncMetaObject() const { return metaObject(); }
 
     inline void setAllowClientUpdates(bool allow) { _allowClientUpdates = allow; }
-    inline bool allowClientUpdates() const { return _allowClientUpdates; }
+    virtual bool allowClientUpdates() const { return _allowClientUpdates; }
 
 public slots:
     virtual void setInitialized();

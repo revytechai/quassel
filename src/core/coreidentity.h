@@ -49,6 +49,9 @@ public slots:
 
     void setId(IdentityId id);
 
+protected:
+    bool allowClientUpdates() const override;
+
 private:
     CoreIdentity* _identity{nullptr};
 };
@@ -66,6 +69,7 @@ public:
     CoreIdentity(const CoreIdentity& other, QObject* parent = nullptr);
 
     void synchronize(SignalProxy* proxy);
+    bool allowClientUpdates() const override;
 
     inline const QSslKey& sslKey() const { return _sslKey; }
     inline void setSslKey(const QSslKey& key) { _sslKey = key; }

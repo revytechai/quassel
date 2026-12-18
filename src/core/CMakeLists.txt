@@ -53,7 +53,11 @@ target_sources(${TARGET} PRIVATE
     coreeventmanager.h
 )
 
+find_package(Argon2 REQUIRED)
+
 target_link_libraries(${TARGET}
+    PRIVATE
+        Argon2::Argon2
     PUBLIC
         ${QUASSEL_QT_CORE_TARGET}
         ${QUASSEL_QT_NETWORK_TARGET}

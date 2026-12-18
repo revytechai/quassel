@@ -23,6 +23,7 @@
 #include <utility>
 #include <vector>
 
+#include <QElapsedTimer>
 #include <QHash>
 #include <QQueue>
 #include <QSet>
@@ -79,6 +80,10 @@ public:
     bool processUserInput(CoreNetwork& network, const BufferInfo& bufferInfo, const QString& input);
     const AgentPolicy* activeAgentInputPolicy() const;
     void markAgentInputDenied();
+    bool canProcessAgentCommand();
+    bool agentInputDenied() const;
+    bool admitAgentLines(qsizetype count);
+    bool canControlIrcConnection() const;
 
     /**
      * Returns the optionally strict-compliant ident for the given user identity
@@ -257,6 +262,8 @@ private:
     QHash<NetworkId, CoreNetwork*> _networks;
     QSet<NetworkId> _networksPendingDisconnect;
 
+    bool checkAgentRateLimit(const CoreNetwork& network, int limit, qsizetype lineCount);
+    QElapsedTimer _agentRateClock;
     QQueue<qint64> _agentMsgTimestampsMs;
     struct AgentInput;
     AgentInput* _agentInput{nullptr};
