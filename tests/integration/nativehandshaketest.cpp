@@ -12,6 +12,7 @@
 #include <QPointer>
 #include <QProcess>
 #include <QProcessEnvironment>
+#include <QSslConfiguration>
 #include <QSslSocket>
 #include <QStandardPaths>
 #include <QTcpServer>
@@ -85,8 +86,11 @@ class RegistrationObserver : public AuthHandler
 {
 public:
     void handle(const Protocol::ClientRegistered&) override { registered = true; }
+    void handle(const Protocol::LoginSuccess&) override { loggedIn = true; }
+    void handle(const Protocol::SessionState&) override {}
 
     bool registered = false;
+    bool loggedIn = false;
 };
 
 }  // namespace
@@ -143,7 +147,9 @@ TEST(NativeHandshakeWorker, localCore)
     ASSERT_TRUE(Quassel::isOptionSet("require-ssl"));
     Core core;
     core.init();
-    ASSERT_TRUE(Core::setup("native-handshake-test", QUuid::createUuid().toString(QUuid::Id128), "SQLite", {}, "Database", {}).isEmpty());
+    const QString user = "native-handshake-test";
+    const auto password = QUuid::createUuid().toString(QUuid::Id128);
+    ASSERT_TRUE(Core::setup(user, password, "SQLite", {}, "Database", {}).isEmpty());
 
     quint16 port = 0;
     for (const auto* listener : core.findChildren<QTcpServer*>()) {
@@ -171,6 +177,7 @@ TEST(NativeHandshakeWorker, localCore)
         client.connectToHost(QHostAddress::LocalHost, port);
         return client.waitForConnected(waitMs);
     };
+    const QByteArray forwardedAddress = "PROXY TCP4 192.0.2.10 127.0.0.1 4321 4242\r\n";
 
     {
         SCOPED_TRACE("A fragmented valid PROXY header preserves the local exception");
@@ -187,11 +194,46 @@ TEST(NativeHandshakeWorker, localCore)
         SCOPED_TRACE("A trusted proxy reports a non-loopback client");
         QTcpSocket client;
         ASSERT_TRUE(connectToCore(client));
-        client.write("PROXY TCP4 192.0.2.10 127.0.0.1 4321 4242\r\n" + negotiation() + registration());
+        client.write(forwardedAddress + negotiation() + registration());
         ASSERT_TRUE(QTest::qWaitFor([&] { return client.bytesAvailable() >= 4; }, waitMs));
         client.read(4);
         EXPECT_EQ(readReply(client), "ClientInitReject");
         EXPECT_TRUE(QTest::qWaitFor([&] { return client.state() == QAbstractSocket::UnconnectedState; }, waitMs));
+    }
+    for (const auto proto : {Protocol::DataStreamProtocol, Protocol::LegacyProtocol}) {
+        SCOPED_TRACE(static_cast<int>(proto));
+        auto client = std::make_unique<QSslSocket>();
+        auto* socket = client.get();
+        const auto certificates = QSslCertificate::fromPath(Quassel::optionValue("tls-cert"));
+        ASSERT_EQ(certificates.size(), 1);
+        auto config = socket->sslConfiguration();
+        config.setCaCertificates(certificates);
+        socket->setSslConfiguration(config);
+        socket->setPeerVerifyName("localhost");
+        ASSERT_TRUE(connectToCore(*socket));
+        socket->write(forwardedAddress);
+
+        RegistrationObserver observer;
+        const PeerFactory::ProtoDescriptor protocol(proto, 0);
+        if (proto == Protocol::DataStreamProtocol) {
+            socket->write(negotiation(Protocol::Encryption));
+            ASSERT_TRUE(QTest::qWaitFor([&] { return socket->bytesAvailable() >= 4; }, waitMs));
+            socket->read(4);
+            socket->startClientEncryption();
+            ASSERT_TRUE(QTest::qWaitFor([&] { return socket->isEncrypted(); }, waitMs));
+        }
+
+        std::unique_ptr<RemotePeer> peer(PeerFactory::createPeer(protocol, &observer, socket, Compressor::NoCompression));
+        ASSERT_NE(peer, nullptr);
+        client.release();  // RemotePeer owns the socket.
+        peer->dispatch(Protocol::RegisterClient({}, "TLS test", {}, true));
+        ASSERT_TRUE(QTest::qWaitFor([&] { return observer.registered; }, waitMs));
+        if (proto == Protocol::LegacyProtocol) {
+            socket->startClientEncryption();
+            ASSERT_TRUE(QTest::qWaitFor([&] { return socket->isEncrypted(); }, waitMs));
+        }
+        peer->dispatch(Protocol::Login(user, password));
+        EXPECT_TRUE(QTest::qWaitFor([&] { return observer.loggedIn; }, waitMs));
     }
     {
         SCOPED_TRACE("A compressed registration can span multiple decompression chunks");
@@ -210,6 +252,23 @@ TEST(NativeHandshakeWorker, localCore)
         EXPECT_TRUE(QTest::qWaitFor([&] { return observer.registered; }, waitMs));
     }
     ASSERT_TRUE(QTest::qWaitFor([&] { return handlers().isEmpty(); }, waitMs));
+    {
+        SCOPED_TRACE("A backlogged handshake stops accepting requests");
+        QTcpSocket client;
+        ASSERT_TRUE(connectToCore(client));
+        client.write(negotiation());
+        ASSERT_TRUE(QTest::qWaitFor([&] { return client.bytesAvailable() >= 4; }, waitMs));
+        const auto pending = handlers();
+        ASSERT_EQ(pending.size(), 1);
+        auto* auth = qobject_cast<AuthHandler*>(pending.front());
+        ASSERT_NE(auth, nullptr);
+        auto* socket = auth->socket();
+        const QByteArray queuedReply(512 * 1024, ' ');
+        ASSERT_EQ(socket->write(queuedReply), queuedReply.size());
+        ASSERT_GE(socket->bytesToWrite(), queuedReply.size());
+        auth->handle(Protocol::RegisterClient({}, {}, {}));
+        EXPECT_TRUE(QTest::qWaitFor([&] { return client.state() == QAbstractSocket::UnconnectedState && handlers().isEmpty(); }, waitMs));
+    }
     {
         SCOPED_TRACE("An incomplete PROXY line is refused at the v1 byte bound");
         QTcpSocket client;

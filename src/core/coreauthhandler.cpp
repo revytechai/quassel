@@ -32,6 +32,7 @@ namespace {
 constexpr qsizetype maxProxyLineBytes = 107;
 constexpr int handshakeTimeoutMs = 120'000;
 constexpr qint64 handshakeReadBufferBytes = 32 * 1024;
+constexpr qint64 maxPendingHandshakeReplyBytes = 512 * 1024;
 // Client registration, setup and login carry metadata and form fields.
 // Large synchronization and backlog frames are accepted after authentication.
 constexpr quint32 maxHandshakeFrameBytes = 256 * 1024;
@@ -208,11 +209,18 @@ bool CoreAuthHandler::checkClientRegistered()
         _peer->close();
         return false;
     }
-    return checkSecureTransport(_peer->isEncrypted());
+    return checkHandshakeTransport(_peer->isEncrypted());
 }
 
-bool CoreAuthHandler::checkSecureTransport(bool encryptionEnabled)
+bool CoreAuthHandler::checkHandshakeTransport(bool encryptionEnabled)
 {
+    // Stop accepting requests when earlier replies are backlogged in either
+    // the plaintext or encrypted socket queue.
+    if (socket()->bytesToWrite() + socket()->encryptedBytesToWrite() >= maxPendingHandshakeReplyBytes) {
+        socket()->abort();
+        return false;
+    }
+
     if (!Quassel::isOptionSet("require-tls") || encryptionEnabled || _peer->isLocal())
         return true;
 
@@ -230,7 +238,7 @@ void CoreAuthHandler::handle(const Protocol::RegisterClient& msg)
     else
         useSsl = _connectionFeatures & Protocol::Encryption;
 
-    if (!checkSecureTransport(useSsl))
+    if (!checkHandshakeTransport(useSsl))
         return;
 
     _peer->setFeatures(std::move(msg.features));

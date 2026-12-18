@@ -53,7 +53,7 @@ private:
     void startSsl();
 
     bool checkClientRegistered();
-    bool checkSecureTransport(bool encryptionEnabled);
+    bool checkHandshakeTransport(bool encryptionEnabled);
 
 private slots:
     void onReadyRead();

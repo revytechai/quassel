@@ -48,7 +48,7 @@ Compressor::Compressor(QTcpSocket* socket, Compressor::CompressionLevel level, Q
     // It's possible that more data has already arrived during the handshake, so readyRead() wouldn't be triggered.
     // However, we want to give RemotePeer a chance to connect to our signals, so trigger this asynchronously.
     if (socket->bytesAvailable())
-        QTimer::singleShot(0, this, &Compressor::readData);
+        scheduleRead();
 }
 
 Compressor::~Compressor()
@@ -121,7 +121,7 @@ qint64 Compressor::read(char* data, qint64 maxSize)
 
     // If there's still data left in the socket buffer, make sure to schedule a read
     if (_socket->bytesAvailable() || !_inputBuffer.isEmpty() || (_inflater && _inflater->avail_out == 0))
-        QTimer::singleShot(0, this, &Compressor::readData);
+        scheduleRead();
 
     return n;
 }
@@ -139,6 +139,18 @@ qint64 Compressor::write(const char* data, qint64 count, WriteBufferHint flush)
         writeData();
 
     return count;
+}
+
+void Compressor::scheduleRead()
+{
+    if (_readScheduled)
+        return;
+
+    _readScheduled = true;
+    QTimer::singleShot(0, this, [this] {
+        _readScheduled = false;
+        readData();
+    });
 }
 
 void Compressor::readData()
