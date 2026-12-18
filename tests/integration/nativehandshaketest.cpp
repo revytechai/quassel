@@ -85,6 +85,8 @@ QString readReply(QTcpSocket& socket)
 class RegistrationObserver : public AuthHandler
 {
 public:
+    using AuthHandler::handle;
+
     void handle(const Protocol::ClientRegistered&) override { registered = true; }
     void handle(const Protocol::LoginSuccess&) override { loggedIn = true; }
     void handle(const Protocol::SessionState&) override {}
