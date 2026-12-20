@@ -71,6 +71,7 @@ NetworkInfo PresetNetworks::networkInfo(const QString& networkName)
         info.networkName = networkName;
         QSettings s(_networksIniPath, QSettings::IniFormat);
         s.beginGroup(info.networkName);
+        const bool verifyTls = s.value("VerifyTLS", false).toBool();
         for (const QString& server : s.value("Servers").toStringList()) {
             bool ssl = false;
             QStringList splitserver = server.split(':', Qt::SkipEmptyParts);
@@ -85,8 +86,7 @@ NetworkInfo PresetNetworks::networkInfo(const QString& networkName)
                 qWarning() << "Invalid port entry in networks.conf:" << server;
                 continue;
             }
-            // TODO Should networks.conf be modified to allow requiring SSL?
-            info.serverList << Network::Server(splitserver[0].trimmed(), port, QString(), ssl, false);
+            info.serverList << Network::Server(splitserver[0].trimmed(), port, QString(), ssl, ssl && verifyTls);
         }
     }
     return info;

@@ -26,6 +26,7 @@ target_sources(${TARGET} PRIVATE
     debugbufferviewoverlay.cpp
     debuglogdlg.cpp
     debugmessagemodelfilter.cpp
+    favouritechannels.cpp
     inputwidget.cpp
     ircconnectionwizard.cpp
     legacysystemtray.cpp

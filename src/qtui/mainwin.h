@@ -41,6 +41,7 @@ class ChatMonitorView;
 class ClientBufferViewConfig;
 class CoreAccount;
 class CoreConnectionStatusWidget;
+class FavouriteChannels;
 class BufferViewDock;
 class BufferWidget;
 class InputWidget;
@@ -276,6 +277,7 @@ private:
     void enableMenus();
 
     QList<BufferViewDock*> _bufferViews;
+    FavouriteChannels* _favouriteChannels{nullptr};
     BufferWidget* _bufferWidget;
     NickListWidget* _nickListWidget;
     InputWidget* _inputWidget;

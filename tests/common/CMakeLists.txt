@@ -70,6 +70,16 @@ quassel_add_test(BufferModelTest
         Quassel::Test::Util
 )
 
+quassel_add_test(FavouriteChannelsTest LIBRARIES Quassel::QtUi Quassel::Test::Util)
+quassel_add_test(PresetNetworksTest LIBRARIES Quassel::Test::Util)
+add_custom_target(PresetNetworksTestData
+    COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:PresetNetworksTest>/data"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "${CMAKE_SOURCE_DIR}/data/networks.ini" "$<TARGET_FILE_DIR:PresetNetworksTest>/data/networks.ini"
+    VERBATIM
+)
+add_dependencies(PresetNetworksTest PresetNetworksTestData)
+
 quassel_add_test(TabCompleterTest
     LIBRARIES
         Quassel::UiSupport

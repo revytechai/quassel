@@ -78,6 +78,7 @@ public slots:
 signals:
     void removeBuffer(const QModelIndex&);
     void removeBufferPermanently(const QModelIndex&);
+    void channelMenuRequested(QMenu* menu, BufferId bufferId);
 
 protected:
     void dropEvent(QDropEvent* event) override;

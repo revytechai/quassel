@@ -1,0 +1,181 @@
+/***************************************************************************
+ *   Copyright (C) 2005-2026 by the Quassel Project                        *
+ *   devel@quassel-irc.org                                                 *
+ *                                                                         *
+ *   This program is free software; you can redistribute it and/or modify  *
+ *   it under the terms of the GNU General Public License as published by  *
+ *   the Free Software Foundation; either version 2 of the License, or     *
+ *   (at your option) version 3.                                           *
+ *                                                                         *
+ *   This program is distributed in the hope that it will be useful,       *
+ *   but WITHOUT ANY WARRANTY; without even the implied warranty of        *
+ *   MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the         *
+ *   GNU General Public License for more details.                          *
+ *                                                                         *
+ *   You should have received a copy of the GNU General Public License     *
+ *   along with this program; if not, write to the                         *
+ *   Free Software Foundation, Inc.,                                       *
+ *   51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.         *
+ ***************************************************************************/
+
+#include "favouritechannels.h"
+
+#include <QListWidget>
+#include <QMenu>
+#include <QSet>
+#include <QSignalBlocker>
+
+#include "networkmodel.h"
+#include "qtuisettings.h"
+
+FavouriteChannels::FavouriteChannels(NetworkModel* model, QWidget* parent)
+    : QDockWidget(tr("Favourite Channels"), parent)
+    , _model(model)
+    , _list(new QListWidget(this))
+{
+    setObjectName("FavouriteChannelsDock");
+    setFeatures(QDockWidget::NoDockWidgetFeatures);
+    setWidget(_list);
+    _list->setMaximumHeight(220);
+    _list->setContextMenuPolicy(Qt::CustomContextMenu);
+    const auto selectChannel = [this](const QListWidgetItem* item) { emit channelSelected(BufferId(item->data(Qt::UserRole).toInt())); };
+    connect(_list, &QListWidget::itemClicked, this, selectChannel);
+    connect(_list, &QListWidget::itemActivated, this, selectChannel);
+    connect(_list, &QWidget::customContextMenuRequested, this, [this](const QPoint& point) {
+        const int row = _list->indexAt(point).row();
+        if (row < 0)
+            return;
+
+        QMenu menu(this);
+        addOrderActions(menu, row);
+        menu.exec(_list->viewport()->mapToGlobal(point));
+    });
+    connect(_model, &QAbstractItemModel::rowsInserted, this, &FavouriteChannels::refresh);
+    connect(_model, &QAbstractItemModel::rowsRemoved, this, &FavouriteChannels::refresh);
+    connect(_model, &QAbstractItemModel::modelReset, this, &FavouriteChannels::refresh);
+    connect(_model, &QAbstractItemModel::dataChanged, this, &FavouriteChannels::refresh);
+    hide();
+}
+
+void FavouriteChannels::setAccount(int accountId)
+{
+    _accountId = accountId;
+    _order.clear();
+    if (_accountId >= 0) {
+        const auto stored = QtUiSettings("FavouriteChannels").value(QString::number(_accountId)).toList();
+        QSet<BufferId> seen;
+        for (const auto& value : stored) {
+            const BufferId id(value.toInt());
+            if (id.isValid() && !seen.contains(id)) {
+                seen.insert(id);
+                _order.append(id);
+            }
+        }
+    }
+    refresh();
+}
+
+void FavouriteChannels::addChannelAction(QMenu* menu, BufferId buffer)
+{
+    if (_accountId < 0 || _model->bufferType(buffer) != BufferInfo::ChannelBuffer)
+        return;
+
+    const bool favourite = _order.contains(buffer);
+    menu->addAction(favourite ? tr("Remove from Favourites") : tr("Add to Favourites"), this, [this, buffer, favourite] {
+        setFavourite(buffer, !favourite);
+    });
+}
+
+void FavouriteChannels::setFavourite(BufferId buffer, bool favourite)
+{
+    if (_accountId < 0 || _model->bufferType(buffer) != BufferInfo::ChannelBuffer)
+        return;
+
+    const bool alreadyFavourite = _order.contains(buffer);
+    if (alreadyFavourite == favourite)
+        return;
+
+    if (favourite)
+        _order.append(buffer);
+    else
+        _order.removeAll(buffer);
+
+    save();
+    refresh();
+}
+
+void FavouriteChannels::moveFavourite(BufferId buffer, int offset)
+{
+    if (offset != -1 && offset != 1)
+        return;
+
+    for (int row = 0; row < _list->count(); ++row) {
+        if (_list->item(row)->data(Qt::UserRole).toInt() != buffer.toInt())
+            continue;
+
+        const int destination = row + offset;
+        if (destination < 0 || destination >= _list->count())
+            return;
+
+        // Reorder only the visible entries. Keep positions of channels that
+        // have not been loaded from the Core yet.
+        const BufferId other(_list->item(destination)->data(Qt::UserRole).toInt());
+        _order.swapItemsAt(_order.indexOf(buffer), _order.indexOf(other));
+        save();
+        refresh();
+        return;
+    }
+}
+
+void FavouriteChannels::addOrderActions(QMenu& menu, int row)
+{
+    const BufferId buffer(_list->item(row)->data(Qt::UserRole).toInt());
+    menu.addAction(tr("Move Up"), this, [this, buffer] { moveFavourite(buffer, -1); })->setEnabled(row > 0);
+    menu.addAction(tr("Move Down"), this, [this, buffer] { moveFavourite(buffer, 1); })->setEnabled(row + 1 < _list->count());
+    menu.addSeparator();
+    addChannelAction(&menu, buffer);
+}
+
+void FavouriteChannels::refresh()
+{
+    const QSignalBlocker blocker(_list);
+    auto* selected = _list->currentItem();
+    const QVariant selectedId = selected ? selected->data(Qt::UserRole) : QVariant();
+    int row = 0;
+    for (auto buffer : _order) {
+        if (_model->bufferType(buffer) != BufferInfo::ChannelBuffer)
+            continue;
+
+        auto* item = _list->item(row);
+        if (!item) {
+            item = new QListWidgetItem(_list);
+        }
+        const QString label = tr("%1 (%2)").arg(_model->bufferName(buffer), _model->networkName(buffer));
+        if (item->text() != label)
+            item->setText(label);
+        item->setData(Qt::UserRole, buffer.toInt());
+        ++row;
+    }
+    while (_list->count() > row)
+        delete _list->takeItem(row);
+
+    const bool selectionChanged = selectedId.isValid() && (!_list->currentItem() || _list->currentItem()->data(Qt::UserRole) != selectedId);
+    if (selectionChanged) {
+        _list->setCurrentRow(-1);
+        for (int position = 0; position < _list->count(); ++position) {
+            if (_list->item(position)->data(Qt::UserRole) == selectedId) {
+                _list->setCurrentRow(position);
+                break;
+            }
+        }
+    }
+    setVisible(row > 0);
+}
+
+void FavouriteChannels::save()
+{
+    QVariantList values;
+    for (auto id : _order)
+        values.append(id.toInt());
+    QtUiSettings("FavouriteChannels").setValue(QString::number(_accountId), values);
+}

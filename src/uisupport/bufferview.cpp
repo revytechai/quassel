@@ -428,6 +428,8 @@ void BufferView::addActionsToMenu(QMenu* contextMenu, const QModelIndex& index)
     indexList.prepend(index);
 
     GraphicalUi::contextMenuActionProvider()->addActions(contextMenu, indexList, this, &BufferView::menuActionTriggered, (bool)config());
+    if (index.data(NetworkModel::BufferTypeRole).toInt() == BufferInfo::ChannelBuffer)
+        emit channelMenuRequested(contextMenu, index.data(NetworkModel::BufferIdRole).value<BufferId>());
 }
 
 void BufferView::addFilterActions(QMenu* contextMenu, const QModelIndex& index)

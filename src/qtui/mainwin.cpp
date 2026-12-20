@@ -73,6 +73,7 @@
 #include "coreconnectionstatuswidget.h"
 #include "coreinfodlg.h"
 #include "debugbufferviewoverlay.h"
+#include "favouritechannels.h"
 #include "debuglogdlg.h"
 #include "debugmessagemodelfilter.h"
 #include "flatproxymodel.h"
@@ -715,6 +716,10 @@ void MainWin::setupMenus()
 
 void MainWin::setupBufferWidget()
 {
+    _favouriteChannels = new FavouriteChannels(Client::networkModel(), this);
+    addDockWidget(Qt::LeftDockWidgetArea, _favouriteChannels);
+    connect(_favouriteChannels, &FavouriteChannels::channelSelected, Client::bufferModel(), &BufferModel::switchToBuffer);
+
     _bufferWidget = new BufferWidget(this);
     _bufferWidget->setModel(Client::bufferModel());
     _bufferWidget->setSelectionModel(Client::bufferModel()->standardSelectionModel());
@@ -792,6 +797,7 @@ void MainWin::addBufferView(ClientBufferViewConfig* config)
     // create the view and initialize it's filter
     auto* view = new BufferView(dock);
     view->setFilteredModel(Client::bufferModel(), config);
+    connect(view, &BufferView::channelMenuRequested, _favouriteChannels, &FavouriteChannels::addChannelAction);
     view->installEventFilter(_inputWidget);  // for key presses
 
     Client::bufferModel()->synchronizeView(view);
@@ -801,7 +807,10 @@ void MainWin::addBufferView(ClientBufferViewConfig* config)
     dock->setWidget(view);
     dock->setVisible(_layoutLoaded);  // don't show before state has been restored
 
-    addDockWidget(Qt::LeftDockWidgetArea, dock);
+    if (_bufferViews.isEmpty())
+        splitDockWidget(_favouriteChannels, dock, Qt::Vertical);
+    else
+        addDockWidget(Qt::LeftDockWidgetArea, dock);
     _bufferViewsMenu->addAction(dock->toggleViewAction());
 
     connect(dock->toggleViewAction(), &QAction::toggled, this, &MainWin::bufferViewToggled);
@@ -1387,14 +1396,15 @@ void MainWin::loadLayout()
     if (state.isEmpty()) {
         for (BufferViewDock* view : _bufferViews)
             view->show();
-        _layoutLoaded = true;
-        return;
     }
-    restoreState(state, accountId);
-    int bufferViewId = s.value(QString("ActiveBufferView-%1").arg(accountId), -1).toInt();
-    if (bufferViewId >= 0)
-        changeActiveBufferView(bufferViewId);
+    else {
+        restoreState(state, accountId);
+        int bufferViewId = s.value(QString("ActiveBufferView-%1").arg(accountId), -1).toInt();
+        if (bufferViewId >= 0)
+            changeActiveBufferView(bufferViewId);
+    }
 
+    _favouriteChannels->setAccount(Client::internalCore() ? 0 : accountId);
     _layoutLoaded = true;
 }
 
@@ -1439,6 +1449,7 @@ void MainWin::disconnectedFromCore()
         Client::bufferModel()->standardSelectionModel()->clearSelection();
     }
     restoreState(s.value("MainWinState").toByteArray());
+    _favouriteChannels->setAccount(-1);
 
     for (auto it = _openStandaloneWindows.begin(); it != _openStandaloneWindows.end(); ++it) {
         if (!it.value().isNull()) {

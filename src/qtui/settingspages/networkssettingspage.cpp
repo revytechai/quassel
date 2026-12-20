@@ -1155,7 +1155,6 @@ NetworkAddDlg::NetworkAddDlg(QStringList exist, QWidget* parent)
     , existing(std::move(exist))
 {
     ui.setupUi(this);
-    ui.useSSL->setIcon(icon::get("document-encrypt"));
 
     // Whenever useSSL is toggled, update the port number if not changed from the default
     connect(ui.useSSL, &QAbstractButton::toggled, this, &NetworkAddDlg::updateSslPort);
@@ -1276,7 +1275,6 @@ ServerEditDlg::ServerEditDlg(const Network::Server& server, QWidget* parent)
     : QDialog(parent)
 {
     ui.setupUi(this);
-    ui.useSSL->setIcon(icon::get("document-encrypt"));
     ui.host->setText(server.host);
     ui.host->setFocus();
     ui.port->setValue(server.port);
