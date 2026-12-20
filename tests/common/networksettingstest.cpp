@@ -57,6 +57,7 @@ TEST(NetworkSettingsTest, ConfirmsOnlyMatchingNetworkChanges)
     auto requested = network->networkInfo();
     requested.networkName = "Updated Test Network";
     requested.useRandomServer = true;
+    requested.skipCaps = {"sts", "server-time"};
     SaveNetworksDlg updating({}, {requested}, {});
 
     QTimer::singleShot(10, &updating, [&updating, network, requested] {
@@ -66,6 +67,9 @@ TEST(NetworkSettingsTest, ConfirmsOnlyMatchingNetworkChanges)
         emit network->updatedRemotely();
         EXPECT_TRUE(updating.isVisible());
         network->setUseRandomServer(requested.useRandomServer);
+        emit network->updatedRemotely();
+        EXPECT_TRUE(updating.isVisible());
+        network->setSkipCaps(requested.skipCaps);
         emit network->updatedRemotely();
     });
     QTimer::singleShot(1000, &updating, &QDialog::reject);

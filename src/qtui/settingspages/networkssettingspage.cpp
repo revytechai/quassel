@@ -1420,6 +1420,16 @@ void CapsEditDlg::on_skipCapsEdit_textChanged(const QString& text)
  * SaveNetworksDlg
  *************************************************************************/
 
+namespace {
+bool matchesRequestedNetwork(NetworkInfo actual, NetworkInfo requested)
+{
+    // The Core assigns the ID on create and keeps skipped capabilities sorted.
+    actual.networkId = requested.networkId;
+    requested.skipCaps.sort();
+    return actual == requested;
+}
+}
+
 SaveNetworksDlg::SaveNetworksDlg(const QList<NetworkInfo>& toCreate,
                                  const QList<NetworkInfo>& toUpdate,
                                  const QList<NetworkId>& toRemove,
@@ -1463,7 +1473,7 @@ SaveNetworksDlg::SaveNetworksDlg(const QList<NetworkInfo>& toCreate,
             if (net) {
                 _pendingUpdates.insert(info.networkId);
                 connect(net, &SyncableObject::updatedRemotely, this, [this, net, info] {
-                    if (_pendingUpdates.contains(info.networkId) && net->networkInfo() == info) {
+                    if (_pendingUpdates.contains(info.networkId) && matchesRequestedNetwork(net->networkInfo(), info)) {
                         _pendingUpdates.remove(info.networkId);
                         clientEvent();
                     }
@@ -1485,9 +1495,7 @@ void SaveNetworksDlg::acknowledgeCreatedNetwork(NetworkId id)
         if (_finished || pending == _pendingCreations.end())
             return;
 
-        auto actual = net->networkInfo();
-        actual.networkId = pending->networkId;
-        if (actual == *pending) {
+        if (matchesRequestedNetwork(net->networkInfo(), *pending)) {
             _pendingCreations.erase(pending);
             clientEvent();
         }
