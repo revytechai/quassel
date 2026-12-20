@@ -83,7 +83,11 @@ TEST(NetworkSettingsTest, UnconfirmedSaveClosesWithoutReportingSuccess)
     info.networkName = "Unconfirmed Test Network";
 
     SaveNetworksDlg waiting({info}, {}, {});
-    QTimer::singleShot(0, &client, [&client] { emit client.disconnected(); });
+    QTimer::singleShot(0, &client, [&client] {
+        emit client.networkRemoved(NetworkId(1));
+        emit client.disconnected();
+        emit client.networkRemoved(NetworkId(2));
+    });
     EXPECT_EQ(waiting.exec(), SaveNetworksDlg::Disconnected);
 
     SaveNetworksDlg noReply({info}, {}, {});

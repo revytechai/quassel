@@ -158,7 +158,7 @@ void NetworksSettingsPage::save()
         }
     }
     setChangedState(false);
-    setEnabled(true);
+    setEnabled(Client::isConnected());
 }
 
 void NetworksSettingsPage::load()
@@ -1431,41 +1431,73 @@ SaveNetworksDlg::SaveNetworksDlg(const QList<NetworkInfo>& toCreate,
     ui.setupUi(this);
     _progressBar = ui.progressBar;
 
-    if (_expectedEvents) {
-        _progressBar->setMaximum(_expectedEvents);
-        _progressBar->setValue(0);
+    _progressBar->setMaximum(_expectedEvents);
+    _progressBar->setValue(0);
 
-        connect(Client::instance(), &Client::networkCreated, this, &SaveNetworksDlg::clientEvent);
-        connect(Client::instance(), &Client::networkRemoved, this, &SaveNetworksDlg::clientEvent);
-        connect(Client::instance(), &Client::disconnected, this, [this] { done(Disconnected); });
-        QTimer::singleShot(15000, this, [this] { done(TimedOut); });
+    for (const auto& info : toCreate)
+        _pendingCreations.insert(info.networkName);
+    _pendingRemovals = QSet<NetworkId>(toRemove.cbegin(), toRemove.cend());
+    connect(Client::instance(), &Client::networkCreated, this, &SaveNetworksDlg::acknowledgeCreatedNetwork);
+    connect(Client::instance(), &Client::networkRemoved, this, [this](NetworkId id) {
+        if (_pendingRemovals.remove(id))
+            clientEvent();
+    });
+    connect(Client::instance(), &Client::disconnected, this, [this] { done(Disconnected); });
+    QTimer::singleShot(15000, this, [this] { done(TimedOut); });
 
-        for (const NetworkId& id : toRemove) {
+    // Start after exec() enters the event loop so a synchronous Core reply can close the dialog.
+    QTimer::singleShot(0, this, [this, toCreate, toUpdate, toRemove] {
+        if (_finished)
+            return;
+        if (_expectedEvents == 0) {
+            accept();
+            return;
+        }
+
+        for (const auto& id : toRemove)
             Client::removeNetwork(id);
-        }
-        for (const NetworkInfo& info : toCreate) {
+        for (const auto& info : toCreate)
             Client::createNetwork(info);
-        }
-        for (const NetworkInfo& info : toUpdate) {
-            const Network* net = Client::network(info.networkId);
-            if (!net) {
-                qWarning() << "Invalid client network!";
-                _expectedEvents--;
-                continue;
+        for (const auto& info : toUpdate) {
+            const auto* net = Client::network(info.networkId);
+            if (net) {
+                connect(net, &SyncableObject::updatedRemotely, this, &SaveNetworksDlg::clientEvent, Qt::SingleShotConnection);
+                Client::updateNetwork(info);
             }
-            // FIXME this only checks for one changed item rather than all!
-            connect(net, &SyncableObject::updatedRemotely, this, &SaveNetworksDlg::clientEvent);
-            Client::updateNetwork(info);
         }
+    });
+}
+
+void SaveNetworksDlg::acknowledgeCreatedNetwork(NetworkId id)
+{
+    const auto* net = Client::network(id);
+    if (_finished || !net || _pendingCreations.isEmpty())
+        return;
+
+    const auto acknowledge = [this, net] {
+        if (_pendingCreations.remove(net->networkName()))
+            clientEvent();
+    };
+    if (net->isInitialized()) {
+        acknowledge();
     }
     else {
-        qWarning() << "Sync dialog called without stuff to change!";
-        accept();
+        connect(net, &SyncableObject::initDone, this, acknowledge, Qt::SingleShotConnection);
     }
+}
+
+void SaveNetworksDlg::done(int result)
+{
+    if (_finished)
+        return;
+    _finished = true;
+    QDialog::done(result);
 }
 
 void SaveNetworksDlg::clientEvent()
 {
+    if (_finished)
+        return;
     _progressBar->setValue(++_receivedEvents);
     if (_receivedEvents >= _expectedEvents)
         accept();
