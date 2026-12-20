@@ -27,6 +27,7 @@
 #include <QMainWindow>
 #include <QMenu>
 #include <QSignalSpy>
+#include <QTest>
 
 #include "bufferview.h"
 #include "bufferviewconfig.h"
@@ -224,8 +225,9 @@ TEST_F(FavouriteChannelsTest, HeaderFollowsTheVisibleChatListAfterRestoringAnOld
     window.addDockWidget(Qt::LeftDockWidgetArea, first);
     window.addDockWidget(Qt::LeftDockWidgetArea, second);
     ASSERT_TRUE(window.restoreState(previousState));
+    window.show();
     ASSERT_TRUE(first->isHidden());
-    ASSERT_FALSE(second->isHidden());
+    QTRY_VERIFY(second->isChatListVisible());
 
     favourites->attachToChatList({first, second});
     EXPECT_EQ(window.dockWidgetArea(second), Qt::RightDockWidgetArea);
@@ -236,6 +238,38 @@ TEST_F(FavouriteChannelsTest, HeaderFollowsTheVisibleChatListAfterRestoringAnOld
 
     first->show();
     second->hide();
+    QTRY_VERIFY(first->isChatListVisible());
     favourites->attachToChatList({first, second});
     EXPECT_EQ(favourites->parentWidget(), first->QDockWidget::widget());
+}
+
+TEST_F(FavouriteChannelsTest, HeaderFollowsSelectedDockTab)
+{
+    BufferViewConfig firstConfig(1);
+    BufferViewConfig secondConfig(2);
+    firstConfig.setBufferViewName("First Chat List");
+    secondConfig.setBufferViewName("Second Chat List");
+    NetworkModel model;
+    QMainWindow window;
+    auto* first = new BufferViewDock(&firstConfig, &window);
+    auto* second = new BufferViewDock(&secondConfig, &window);
+    auto* favourites = new FavouriteChannels(&model, &window);
+    const QList<BufferViewDock*> docks{first, second};
+    for (auto* dock : docks) {
+        window.addDockWidget(Qt::LeftDockWidgetArea, dock);
+        QObject::connect(dock, &QDockWidget::visibilityChanged, favourites, [favourites, docks] {
+            favourites->attachToChatList(docks);
+        });
+    }
+    first->setActive(true);
+    window.tabifyDockWidget(first, second);
+    window.show();
+    first->raise();
+    QTRY_VERIFY(first->isChatListVisible() && !second->isChatListVisible());
+    EXPECT_EQ(favourites->parentWidget(), first->QDockWidget::widget());
+
+    second->raise();
+    QTRY_VERIFY(second->isChatListVisible() && !first->isChatListVisible());
+    EXPECT_FALSE(first->isHidden());
+    EXPECT_EQ(favourites->parentWidget(), second->QDockWidget::widget());
 }

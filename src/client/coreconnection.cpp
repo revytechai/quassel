@@ -316,13 +316,21 @@ bool CoreConnection::connectToLastCore()
     if (Quassel::runMode() == Quassel::Monolithic)
         return connectToCore();
 
-    const AccountId accountId = CoreAccountSettings().lastAccount();
-    return accountId.isValid() && connectToCore(accountId);
+    // LastAccount also records failed attempts on older clients and is used for startup.
+    const QUuid uuid = CoreAccountSettings().lastSuccessfulAccount();
+    if (!uuid.isNull()) {
+        const auto accounts = accountModel()->accounts();
+        for (const auto& account : accounts) {
+            if (account.uuid() == uuid && !account.isInternal())
+                return connectToCore(account.accountId());
+        }
+    }
+    return false;
 }
 
 bool CoreConnection::connectToCore(AccountId accId)
 {
-    if (isConnected())
+    if (state() != Disconnected || _authHandler || _resetting)
         return false;
 
     CoreAccountSettings s;
@@ -354,6 +362,7 @@ bool CoreConnection::connectToCore(AccountId accId)
         }
     }
 
+    s.setLastAccount(accId);
     connectToCurrentAccount();
     return true;
 }
@@ -424,7 +433,8 @@ void CoreConnection::onLoginSuccessful(const CoreAccount& account)
     updateProgress(0, 0);
 
     // save current account data
-    accountModel()->createOrUpdateAccount(account);
+    const auto accountId = accountModel()->createOrUpdateAccount(account);
+    _account.setUuid(accountModel()->account(accountId).uuid());
     accountModel()->save();
 
     _reconnectTimer.stop();
@@ -512,7 +522,7 @@ void CoreConnection::checkSyncState()
 {
     if (_netsToSync.isEmpty() && state() >= Synchronizing) {
         if (!currentAccount().isInternal())
-            CoreAccountSettings().setLastAccount(currentAccount().accountId());
+            CoreAccountSettings().setLastSuccessfulAccount(currentAccount().uuid());
 
         setState(Synchronized);
         setProgressText(tr("Synchronized to %1").arg(currentAccount().accountName()));

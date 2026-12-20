@@ -69,6 +69,16 @@ void CoreAccountSettings::setLastAccount(AccountId account)
     setLocalValue("LastAccount", account.toInt());
 }
 
+QUuid CoreAccountSettings::lastSuccessfulAccount() const
+{
+    return QUuid(localValue("LastSuccessfulAccount").toString());
+}
+
+void CoreAccountSettings::setLastSuccessfulAccount(const QUuid& uuid)
+{
+    setLocalValue("LastSuccessfulAccount", uuid.toString());
+}
+
 AccountId CoreAccountSettings::autoConnectAccount() const
 {
     return localValue("AutoConnectAccount", 0).toInt();
@@ -203,15 +213,13 @@ QSet<int> CoreAccountSettings::bufferViewOverlay() const
 void CoreAccountSettings::removeAccount(AccountId id)
 {
     removeLocalKey(QString("%1").arg(id.toInt()));
-    if (lastAccount() == id)
-        removeLocalKey("LastAccount");
 }
 
 void CoreAccountSettings::clearAccounts()
 {
     for (const QString& key : localChildGroups())
         removeLocalKey(key);
-    removeLocalKey("LastAccount");
+    removeLocalKey("LastSuccessfulAccount");
 }
 
 bool CoreAccountSettings::checkAndMigrateFlatpakConfig(const QString& flatpakConfigPath)

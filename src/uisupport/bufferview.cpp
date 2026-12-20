@@ -709,6 +709,7 @@ BufferViewDock::BufferViewDock(BufferViewConfig* config, QWidget* parent)
     setObjectName("BufferViewDock-" + QString::number(config->bufferViewId()));
     toggleViewAction()->setData(config->bufferViewId());
     setAllowedAreas(Qt::RightDockWidgetArea | Qt::LeftDockWidgetArea);
+    connect(this, &QDockWidget::visibilityChanged, this, [this](bool visible) { _chatListVisible = visible; });
     connect(config, &BufferViewConfig::bufferViewNameSet, this, &BufferViewDock::bufferViewRenamed);
     connect(config, &BufferViewConfig::configChanged, this, &BufferViewDock::configChanged);
     updateTitle();

@@ -173,6 +173,7 @@ public:
     BufferViewConfig* config() const;
     inline BufferView* bufferView() const { return qobject_cast<BufferView*>(widget()); }
     inline bool isActive() const { return _active; }
+    bool isChatListVisible() const { return _chatListVisible; }
     void setWidget(QWidget* newWidget);
     void addHeaderWidget(QWidget* header);
     void setLocked(bool locked);
@@ -199,5 +200,6 @@ private:
     QPointer<QWidget> _oldFocusItem;  // QPointer in case the old item gets deleted
     QLineEdit* _filterEdit;
     bool _active;
+    bool _chatListVisible = false;
     QString _title;
 };

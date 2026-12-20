@@ -371,6 +371,13 @@ void MainWin::setupActions()
           new Action(icon::get("configure"), tr("Configure &Networks..."), coll, this, &MainWin::onConfigureNetworksTriggered)},
          {"Quit", new Action(icon::get("application-exit"), tr("&Quit"), coll, Quassel::instance(), &Quassel::quit, Qt::CTRL | Qt::Key_Q)}});
     /* CPD-ON */
+    auto* connectCore = coll->action("ConnectCore");
+    auto* chooseCoreAccount = coll->action("ChooseCoreAccount");
+    connect(Client::coreConnection(), &CoreConnection::stateChanged, this, [connectCore, chooseCoreAccount](auto state) {
+        const bool disconnected = state == CoreConnection::Disconnected;
+        connectCore->setEnabled(disconnected);
+        chooseCoreAccount->setEnabled(disconnected);
+    });
 
     // View
     coll->addAction("ConfigureBufferViews", new Action(tr("&Configure Chat Lists..."), coll, this, &MainWin::onConfigureViewsTriggered));
@@ -1341,8 +1348,6 @@ void MainWin::setConnectedState()
 {
     ActionCollection* coll = QtUi::actionCollection("General");
 
-    coll->action("ConnectCore")->setEnabled(false);
-    coll->action("ChooseCoreAccount")->setEnabled(false);
     coll->action("DisconnectCore")->setEnabled(true);
     coll->action("ChangePassword")->setEnabled(true);
     coll->action("CoreInfo")->setEnabled(true);
@@ -1484,8 +1489,6 @@ void MainWin::setDisconnectedState()
 {
     ActionCollection* coll = QtUi::actionCollection("General");
     // ui.menuCore->setEnabled(false);
-    coll->action("ConnectCore")->setEnabled(true);
-    coll->action("ChooseCoreAccount")->setEnabled(true);
     coll->action("DisconnectCore")->setEnabled(false);
     coll->action("CoreInfo")->setEnabled(false);
     coll->action("ChangePassword")->setEnabled(false);
@@ -1583,6 +1586,9 @@ void MainWin::connectToLastCore()
 
 void MainWin::showCoreConnectionDlg()
 {
+    if (Client::coreConnection()->state() != CoreConnection::Disconnected)
+        return;
+
     CoreConnectDlg dlg{this};
     if (dlg.exec() == QDialog::Accepted) {
         AccountId accId = dlg.selectedAccount();

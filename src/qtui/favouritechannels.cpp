@@ -95,8 +95,8 @@ void FavouriteChannels::setAccount(const CoreAccount& account)
 
 void FavouriteChannels::attachToChatList(const QList<BufferViewDock*>& docks)
 {
-    const auto active = std::find_if(docks.cbegin(), docks.cend(), [](const auto* dock) { return dock->isActive() && !dock->isHidden(); });
-    const auto firstVisible = std::find_if(docks.cbegin(), docks.cend(), [](const auto* dock) { return !dock->isHidden(); });
+    const auto active = std::find_if(docks.cbegin(), docks.cend(), [](const auto* dock) { return dock->isActive() && dock->isChatListVisible(); });
+    const auto firstVisible = std::find_if(docks.cbegin(), docks.cend(), [](const auto* dock) { return dock->isChatListVisible(); });
     const auto target = active == docks.cend() ? firstVisible : active;
     if (target == docks.cend()) {
         hide();

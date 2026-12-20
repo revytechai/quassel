@@ -281,6 +281,7 @@ TEST(McpRelayTlsProcess, client)
     account.setStorePassword(false);
     const auto accountId = Client::coreAccountModel()->createOrUpdateAccount(account);
     CoreAccountSettings accountSettings;
+    accountSettings.setLastAccount(accountId);
     EXPECT_FALSE(connection->connectToLastCore());
     QSignalSpy connected(&client, &Client::connected);
     QSignalSpy errors(connection, &CoreConnection::connectionError);
@@ -288,7 +289,9 @@ TEST(McpRelayTlsProcess, client)
     ASSERT_TRUE(Client::isConnected() || connected.wait(startupTimeoutMs))
         << (errors.isEmpty() ? "The client did not synchronize." : qPrintable(errors.front().front().toString()));
     ASSERT_EQ(connection->state(), CoreConnection::Synchronized);
-    ASSERT_EQ(accountSettings.lastAccount(), accountId);
+    const auto uuid = connection->currentAccount().uuid();
+    ASSERT_FALSE(uuid.isNull());
+    ASSERT_EQ(accountSettings.lastSuccessfulAccount(), uuid);
 
     CoreAccount otherAccount;
     otherAccount.setAccountName("Different Startup Core");
@@ -307,10 +310,11 @@ TEST(McpRelayTlsProcess, client)
 
         ASSERT_TRUE(connection->connectToLastCore());
         EXPECT_FALSE(connection->connectToLastCore());
+        EXPECT_FALSE(connection->connectToCore(otherAccountId));
         ASSERT_TRUE(Client::isConnected() || connected.wait(startupTimeoutMs));
         EXPECT_EQ(connection->state(), CoreConnection::Synchronized);
         EXPECT_EQ(connection->currentAccount().accountId(), accountId);
-        EXPECT_EQ(accountSettings.lastAccount(), accountId);
+        EXPECT_EQ(accountSettings.lastSuccessfulAccount(), uuid);
     }
 
     const auto* peer = qobject_cast<RemotePeer*>(connection->peer().data());
@@ -374,6 +378,16 @@ TEST(McpRelayTlsProcess, client)
     const auto networks = QJsonDocument::fromJson(text).object().value("networks").toArray();
     ASSERT_EQ(networks.size(), 1);
     ASSERT_EQ(networks.first().toObject().value("networkName").toString(), fixtureNetwork);
+
+    disconnected.clear();
+    connection->disconnectFromCore();
+    ASSERT_TRUE(!disconnected.isEmpty() || disconnected.wait(shutdownTimeoutMs));
+    auto* model = Client::coreAccountModel();
+    model->removeAccount(accountId);
+    model->save();
+    ASSERT_EQ(model->createOrUpdateAccount(otherAccount), accountId);
+    EXPECT_FALSE(connection->connectToLastCore());
+    EXPECT_EQ(connection->state(), CoreConnection::Disconnected);
 
     QSaveFile completed(fixturePath("client-completed"));
     ASSERT_TRUE(completed.open(QIODevice::WriteOnly));
