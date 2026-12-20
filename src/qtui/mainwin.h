@@ -260,6 +260,7 @@ private:
 
     void setupActions();
     void setupBufferWidget();
+    void attachFavouriteChannels();
     void setupMenus();
     void setupNickWidget();
     void setupChatMonitor();

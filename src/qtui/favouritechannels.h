@@ -22,8 +22,9 @@
 
 #include "qtui-export.h"
 
-#include <QDockWidget>
 #include <QList>
+#include <QUuid>
+#include <QWidget>
 
 #include "types.h"
 
@@ -31,14 +32,14 @@ class QListWidget;
 class QMenu;
 class NetworkModel;
 
-class QTUI_EXPORT FavouriteChannels : public QDockWidget
+class QTUI_EXPORT FavouriteChannels : public QWidget
 {
     Q_OBJECT
 
 public:
     explicit FavouriteChannels(NetworkModel* model, QWidget* parent = nullptr);
 
-    void setAccount(int accountId);
+    void setAccount(AccountId accountId, const QUuid& uuid = {});
     void addChannelAction(QMenu* menu, BufferId buffer);
     void setFavourite(BufferId buffer, bool favourite);
     void moveFavourite(BufferId buffer, int offset);
@@ -53,6 +54,7 @@ private:
 
     NetworkModel* _model;
     QListWidget* _list;
-    int _accountId{-1};
+    AccountId _accountId;
+    QString _settingsKey;
     QList<BufferId> _order;
 };

@@ -874,6 +874,11 @@ void BufferViewDock::setWidget(QWidget* newWidget)
     connect(_filterEdit, &QLineEdit::textChanged, bufferView(), &BufferView::filterTextChanged);
 }
 
+void BufferViewDock::addHeaderWidget(QWidget* header)
+{
+    static_cast<QVBoxLayout*>(_widget->layout())->insertWidget(0, header);
+}
+
 void BufferViewDock::activateFilter()
 {
     if (!_filterEdit->isVisible()) {

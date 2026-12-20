@@ -146,16 +146,25 @@ QVariantMap CoreAccountSettings::retrieveAccountData(AccountId id) const
 
 void CoreAccountSettings::setAccountValue(const QString& key, const QVariant& value)
 {
-    if (!Client::currentCoreAccount().isValid())
-        return;
-    setLocalValue(QString("%1/%2/%3").arg(Client::currentCoreAccount().accountId().toInt()).arg(_subgroup).arg(key), value);
+    setAccountValue(Client::currentCoreAccount().accountId(), key, value);
 }
 
 QVariant CoreAccountSettings::accountValue(const QString& key, const QVariant& def) const
 {
-    if (!Client::currentCoreAccount().isValid())
-        return QVariant();
-    return localValue(QString("%1/%2/%3").arg(Client::currentCoreAccount().accountId().toInt()).arg(_subgroup).arg(key), def);
+    return accountValue(Client::currentCoreAccount().accountId(), key, def);
+}
+
+void CoreAccountSettings::setAccountValue(AccountId account, const QString& key, const QVariant& value)
+{
+    if (account.isValid())
+        setLocalValue(QString("%1/%2/%3").arg(account.toInt()).arg(_subgroup).arg(key), value);
+}
+
+QVariant CoreAccountSettings::accountValue(AccountId account, const QString& key, const QVariant& def) const
+{
+    if (!account.isValid())
+        return {};
+    return localValue(QString("%1/%2/%3").arg(account.toInt()).arg(_subgroup).arg(key), def);
 }
 
 void CoreAccountSettings::setJumpKeyMap(const QHash<int, BufferId>& keyMap)

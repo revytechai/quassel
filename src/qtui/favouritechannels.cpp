@@ -20,22 +20,27 @@
 
 #include "favouritechannels.h"
 
+#include <QLabel>
 #include <QListWidget>
 #include <QMenu>
 #include <QSet>
 #include <QSignalBlocker>
+#include <QVBoxLayout>
 
+#include "clientsettings.h"
 #include "networkmodel.h"
-#include "qtuisettings.h"
 
 FavouriteChannels::FavouriteChannels(NetworkModel* model, QWidget* parent)
-    : QDockWidget(tr("Favourite Channels"), parent)
+    : QWidget(parent)
     , _model(model)
     , _list(new QListWidget(this))
 {
-    setObjectName("FavouriteChannelsDock");
-    setFeatures(QDockWidget::NoDockWidgetFeatures);
-    setWidget(_list);
+    setObjectName("FavouriteChannels");
+    auto* layout = new QVBoxLayout(this);
+    layout->setContentsMargins(4, 4, 4, 4);
+    layout->setSpacing(4);
+    layout->addWidget(new QLabel(tr("Favourite Channels"), this));
+    layout->addWidget(_list);
     _list->setMaximumHeight(220);
     _list->setContextMenuPolicy(Qt::CustomContextMenu);
     const auto selectChannel = [this](const QListWidgetItem* item) { emit channelSelected(BufferId(item->data(Qt::UserRole).toInt())); };
@@ -57,12 +62,15 @@ FavouriteChannels::FavouriteChannels(NetworkModel* model, QWidget* parent)
     hide();
 }
 
-void FavouriteChannels::setAccount(int accountId)
+void FavouriteChannels::setAccount(AccountId accountId, const QUuid& uuid)
 {
     _accountId = accountId;
+    // Distinguish account incarnations even if a deleted account's session
+    // stays open while the numeric ID is given to another Core.
+    _settingsKey = uuid.isNull() ? QStringLiteral("Buffers") : QStringLiteral("Buffers-%1").arg(uuid.toString(QUuid::WithoutBraces));
     _order.clear();
-    if (_accountId >= 0) {
-        const auto stored = QtUiSettings("FavouriteChannels").value(QString::number(_accountId)).toList();
+    if (_accountId.isValid()) {
+        const auto stored = CoreAccountSettings("FavouriteChannels").accountValue(_accountId, _settingsKey).toList();
         QSet<BufferId> seen;
         for (const auto& value : stored) {
             const BufferId id(value.toInt());
@@ -77,7 +85,7 @@ void FavouriteChannels::setAccount(int accountId)
 
 void FavouriteChannels::addChannelAction(QMenu* menu, BufferId buffer)
 {
-    if (_accountId < 0 || _model->bufferType(buffer) != BufferInfo::ChannelBuffer)
+    if (!_accountId.isValid() || _model->bufferType(buffer) != BufferInfo::ChannelBuffer)
         return;
 
     const bool favourite = _order.contains(buffer);
@@ -88,7 +96,7 @@ void FavouriteChannels::addChannelAction(QMenu* menu, BufferId buffer)
 
 void FavouriteChannels::setFavourite(BufferId buffer, bool favourite)
 {
-    if (_accountId < 0 || _model->bufferType(buffer) != BufferInfo::ChannelBuffer)
+    if (!_accountId.isValid() || _model->bufferType(buffer) != BufferInfo::ChannelBuffer)
         return;
 
     const bool alreadyFavourite = _order.contains(buffer);
@@ -177,5 +185,5 @@ void FavouriteChannels::save()
     QVariantList values;
     for (auto id : _order)
         values.append(id.toInt());
-    QtUiSettings("FavouriteChannels").setValue(QString::number(_accountId), values);
+    CoreAccountSettings("FavouriteChannels").setAccountValue(_accountId, _settingsKey, values);
 }

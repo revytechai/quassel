@@ -22,14 +22,18 @@
 
 #include <memory>
 
+#include <QLayout>
 #include <QListWidget>
+#include <QMainWindow>
 #include <QMenu>
 #include <QSignalSpy>
 
+#include "bufferview.h"
+#include "bufferviewconfig.h"
 #include "client.h"
+#include "clientsettings.h"
 #include "integrationtestsupport.h"
 #include "networkmodel.h"
-#include "qtuisettings.h"
 #include "testglobal.h"
 
 class FavouriteChannelsTest : public ::testing::Test
@@ -45,9 +49,9 @@ protected:
 
     void SetUp() override
     {
-        QtUiSettings settings("FavouriteChannels");
-        settings.remove("1");
-        settings.remove("2");
+        CoreAccountSettings settings("FavouriteChannels");
+        settings.setAccountValue(AccountId(1), "Buffers", QVariantList());
+        settings.setAccountValue(AccountId(2), "Buffers", QVariantList());
     }
 
     static void addChannel(NetworkModel& model, int buffer, int network)
@@ -73,7 +77,7 @@ TEST_F(FavouriteChannelsTest, PinsOnlyChannelsThroughContextMenuAndOpensRepeated
     addChannel(model, 10, 1);
     model.bufferUpdated(BufferInfo(BufferId(20), NetworkId(1), BufferInfo::QueryBuffer, 0, "nick"));
     FavouriteChannels dock(&model);
-    dock.setAccount(1);
+    dock.setAccount(AccountId(1));
     QMenu menu;
     dock.addChannelAction(&menu, BufferId(20));
     dock.addChannelAction(&menu, BufferId(99));
@@ -107,7 +111,7 @@ TEST_F(FavouriteChannelsTest, OrdersAcrossNetworksPersistsAndIsolatesAccounts)
     addChannel(model, 20, 2);
     addChannel(model, 30, 2);
     FavouriteChannels dock(&model);
-    dock.setAccount(1);
+    dock.setAccount(AccountId(1));
     for (int id : {10, 20, 30})
         dock.setFavourite(BufferId(id), true);
 
@@ -125,27 +129,27 @@ TEST_F(FavouriteChannelsTest, OrdersAcrossNetworksPersistsAndIsolatesAccounts)
     }
     dock.moveFavourite(BufferId(20), -1);
 
-    dock.setAccount(2);
+    dock.setAccount(AccountId(2));
     EXPECT_TRUE(displayed(dock).isEmpty());
     dock.setFavourite(BufferId(30), true);
-    dock.setAccount(-1);
+    dock.setAccount({});
     EXPECT_TRUE(displayed(dock).isEmpty());
 
     FavouriteChannels reopened(&model);
-    reopened.setAccount(1);
+    reopened.setAccount(AccountId(1));
     EXPECT_EQ(displayed(reopened), (QList<int>{20, 10, 30}));
-    reopened.setAccount(2);
+    reopened.setAccount(AccountId(2));
     EXPECT_EQ(displayed(reopened), QList<int>{30});
 }
 
 TEST_F(FavouriteChannelsTest, RetainsTemporarilyMissingChannelsAndIgnoresDuplicateSettings)
 {
-    QtUiSettings("FavouriteChannels").setValue("1", QVariantList{10, 20, 10, -1, 30});
+    CoreAccountSettings("FavouriteChannels").setAccountValue(AccountId(1), "Buffers", QVariantList{10, 20, 10, -1, 30});
     NetworkModel model;
     addChannel(model, 10, 1);
     addChannel(model, 30, 2);
     FavouriteChannels dock(&model);
-    dock.setAccount(1);
+    dock.setAccount(AccountId(1));
     EXPECT_EQ(displayed(dock), (QList<int>{10, 30}));
     dock.moveFavourite(BufferId(30), -1);
     EXPECT_EQ(displayed(dock), (QList<int>{30, 10}));
@@ -156,4 +160,60 @@ TEST_F(FavouriteChannelsTest, RetainsTemporarilyMissingChannelsAndIgnoresDuplica
     EXPECT_EQ(displayed(dock), (QList<int>{30, 10}));
     addChannel(model, 20, 1);
     EXPECT_EQ(displayed(dock), (QList<int>{30, 20, 10}));
+}
+
+TEST_F(FavouriteChannelsTest, RemovingACoreAccountClearsTheOrderBeforeIdReuse)
+{
+    NetworkModel model;
+    addChannel(model, 10, 1);
+    FavouriteChannels favourites(&model);
+    favourites.setAccount(AccountId(1), QUuid::createUuid());
+    favourites.setFavourite(BufferId(10), true);
+    EXPECT_EQ(displayed(favourites), QList<int>{10});
+
+    favourites.setAccount({});
+    CoreAccountSettings().removeAccount(AccountId(1));
+    favourites.setAccount(AccountId(1), QUuid::createUuid());
+    EXPECT_TRUE(displayed(favourites).isEmpty());
+}
+
+TEST_F(FavouriteChannelsTest, AnOldSessionCannotPopulateAReplacementAccountsFavourites)
+{
+    const QUuid firstAccount = QUuid::createUuid();
+    const QUuid replacement = QUuid::createUuid();
+    NetworkModel model;
+    addChannel(model, 10, 1);
+    FavouriteChannels oldSession(&model);
+    oldSession.setAccount(AccountId(1), firstAccount);
+    CoreAccountSettings().removeAccount(AccountId(1));
+    oldSession.setFavourite(BufferId(10), true);
+    EXPECT_EQ(displayed(oldSession), QList<int>{10});
+
+    FavouriteChannels newSession(&model);
+    newSession.setAccount(AccountId(1), replacement);
+    EXPECT_TRUE(displayed(newSession).isEmpty());
+}
+
+TEST_F(FavouriteChannelsTest, HeaderStaysAboveChatAfterRestoringAnOlderDockLayout)
+{
+    BufferViewConfig config(1);
+    QMainWindow oldWindow;
+    auto* oldDock = new BufferViewDock(&config, &oldWindow);
+    oldWindow.addDockWidget(Qt::RightDockWidgetArea, oldDock);
+    const QByteArray previousState = oldWindow.saveState();
+
+    NetworkModel model;
+    QMainWindow window;
+    auto* chatDock = new BufferViewDock(&config, &window);
+    auto* chatView = new BufferView(chatDock);
+    auto* favourites = new FavouriteChannels(&model, chatDock);
+    chatDock->setWidget(chatView);
+    chatDock->addHeaderWidget(favourites);
+    window.addDockWidget(Qt::LeftDockWidgetArea, chatDock);
+    ASSERT_TRUE(window.restoreState(previousState));
+    EXPECT_EQ(window.dockWidgetArea(chatDock), Qt::RightDockWidgetArea);
+    EXPECT_EQ(chatDock->bufferView(), chatView);
+    const auto* layout = chatDock->QDockWidget::widget()->layout();
+    EXPECT_EQ(layout->indexOf(favourites), 0);
+    EXPECT_GT(layout->indexOf(chatView), layout->indexOf(favourites));
 }

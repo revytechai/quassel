@@ -73,9 +73,9 @@
 #include "coreconnectionstatuswidget.h"
 #include "coreinfodlg.h"
 #include "debugbufferviewoverlay.h"
-#include "favouritechannels.h"
 #include "debuglogdlg.h"
 #include "debugmessagemodelfilter.h"
+#include "favouritechannels.h"
 #include "flatproxymodel.h"
 #include "icon.h"
 #include "inputwidget.h"
@@ -717,7 +717,6 @@ void MainWin::setupMenus()
 void MainWin::setupBufferWidget()
 {
     _favouriteChannels = new FavouriteChannels(Client::networkModel(), this);
-    addDockWidget(Qt::LeftDockWidgetArea, _favouriteChannels);
     connect(_favouriteChannels, &FavouriteChannels::channelSelected, Client::bufferModel(), &BufferModel::switchToBuffer);
 
     _bufferWidget = new BufferWidget(this);
@@ -786,6 +785,19 @@ void MainWin::addBufferView(int bufferViewConfigId)
     addBufferView(Client::bufferViewManager()->clientBufferViewConfig(bufferViewConfigId));
 }
 
+void MainWin::attachFavouriteChannels()
+{
+    if (_bufferViews.isEmpty()) {
+        _favouriteChannels->setParent(this);
+        _favouriteChannels->hide();
+        return;
+    }
+
+    const bool visible = !_favouriteChannels->isHidden();
+    _bufferViews.first()->addHeaderWidget(_favouriteChannels);
+    _favouriteChannels->setVisible(visible);
+}
+
 void MainWin::addBufferView(ClientBufferViewConfig* config)
 {
     if (!config)
@@ -807,15 +819,14 @@ void MainWin::addBufferView(ClientBufferViewConfig* config)
     dock->setWidget(view);
     dock->setVisible(_layoutLoaded);  // don't show before state has been restored
 
-    if (_bufferViews.isEmpty())
-        splitDockWidget(_favouriteChannels, dock, Qt::Vertical);
-    else
-        addDockWidget(Qt::LeftDockWidgetArea, dock);
+    addDockWidget(Qt::LeftDockWidgetArea, dock);
     _bufferViewsMenu->addAction(dock->toggleViewAction());
 
     connect(dock->toggleViewAction(), &QAction::toggled, this, &MainWin::bufferViewToggled);
     connect(dock, &QDockWidget::visibilityChanged, this, &MainWin::bufferViewVisibilityChanged);
     _bufferViews.append(dock);
+    if (_bufferViews.size() == 1)
+        attachFavouriteChannels();
 
     if (!activeBufferView())
         nextBufferView();
@@ -834,7 +845,10 @@ void MainWin::removeBufferView(int bufferViewConfigId)
         if (dock && actionData.toInt() == bufferViewConfigId) {
             removeAction(action);
             Client::bufferViewOverlay()->removeView(dock->bufferViewId());
+            const bool heldFavourites = _bufferViews.value(0) == dock;
             _bufferViews.removeAll(dock);
+            if (heldFavourites)
+                attachFavouriteChannels();
 
             if (dock->isActive()) {
                 dock->setActive(false);
@@ -1404,7 +1418,8 @@ void MainWin::loadLayout()
             changeActiveBufferView(bufferViewId);
     }
 
-    _favouriteChannels->setAccount(Client::internalCore() ? 0 : accountId);
+    const auto account = Client::currentCoreAccount();
+    _favouriteChannels->setAccount(account.accountId(), account.uuid());
     _layoutLoaded = true;
 }
 
@@ -1424,6 +1439,8 @@ void MainWin::disconnectedFromCore()
     // save core specific layout and remove bufferviews;
     saveLayout();
     _layoutLoaded = false;
+    _favouriteChannels->setAccount({});
+    _favouriteChannels->setParent(this);
 
     QVariant actionData;
     BufferViewDock* dock;
@@ -1449,7 +1466,6 @@ void MainWin::disconnectedFromCore()
         Client::bufferModel()->standardSelectionModel()->clearSelection();
     }
     restoreState(s.value("MainWinState").toByteArray());
-    _favouriteChannels->setAccount(-1);
 
     for (auto it = _openStandaloneWindows.begin(); it != _openStandaloneWindows.end(); ++it) {
         if (!it.value().isNull()) {
