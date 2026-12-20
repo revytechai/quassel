@@ -48,7 +48,7 @@
 #include "qssparser.h"
 #include "qtui.h"
 #include "quassel.h"
-#include "settingspages/networkssettingspage.h"
+#include "savenetworksdlg.h"
 #include "testglobal.h"
 #include "uisettings.h"
 #include "uistyle.h"

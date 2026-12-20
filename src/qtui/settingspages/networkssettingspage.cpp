@@ -32,7 +32,9 @@
 #include "identity.h"
 #include "network.h"
 #include "presetnetworks.h"
+#include "savenetworksdlg.h"
 #include "settingspagedlg.h"
+#include "ui_saveidentitiesdlg.h"
 #include "util.h"
 #include "widgethelpers.h"
 
@@ -1423,14 +1425,15 @@ SaveNetworksDlg::SaveNetworksDlg(const QList<NetworkInfo>& toCreate,
                                  const QList<NetworkId>& toRemove,
                                  QWidget* parent)
     : QDialog(parent)
+    , _expectedEvents(toCreate.count() + toUpdate.count() + toRemove.count())
 {
+    Ui::SaveIdentitiesDlg ui;
     ui.setupUi(this);
+    _progressBar = ui.progressBar;
 
-    numevents = toCreate.count() + toUpdate.count() + toRemove.count();
-    rcvevents = 0;
-    if (numevents) {
-        ui.progressBar->setMaximum(numevents);
-        ui.progressBar->setValue(0);
+    if (_expectedEvents) {
+        _progressBar->setMaximum(_expectedEvents);
+        _progressBar->setValue(0);
 
         connect(Client::instance(), &Client::networkCreated, this, &SaveNetworksDlg::clientEvent);
         connect(Client::instance(), &Client::networkRemoved, this, &SaveNetworksDlg::clientEvent);
@@ -1447,7 +1450,7 @@ SaveNetworksDlg::SaveNetworksDlg(const QList<NetworkInfo>& toCreate,
             const Network* net = Client::network(info.networkId);
             if (!net) {
                 qWarning() << "Invalid client network!";
-                numevents--;
+                _expectedEvents--;
                 continue;
             }
             // FIXME this only checks for one changed item rather than all!
@@ -1463,7 +1466,7 @@ SaveNetworksDlg::SaveNetworksDlg(const QList<NetworkInfo>& toCreate,
 
 void SaveNetworksDlg::clientEvent()
 {
-    ui.progressBar->setValue(++rcvevents);
-    if (rcvevents >= numevents)
+    _progressBar->setValue(++_receivedEvents);
+    if (_receivedEvents >= _expectedEvents)
         accept();
 }
