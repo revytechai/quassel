@@ -25,6 +25,7 @@
 
 #include "clientidentity.h"
 #include "network.h"
+#include "qtui-export.h"
 #include "settingspage.h"
 
 #include "ui_capseditdlg.h"
@@ -268,11 +269,13 @@ private:
     QString oldSkipCapsString;
 };
 
-class SaveNetworksDlg : public QDialog
+class QTUI_EXPORT SaveNetworksDlg : public QDialog
 {
     Q_OBJECT
 
 public:
+    enum Result { TimedOut = 2, Disconnected };
+
     SaveNetworksDlg(const QList<NetworkInfo>& toCreate,
                     const QList<NetworkInfo>& toUpdate,
                     const QList<NetworkId>& toRemove,

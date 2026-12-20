@@ -21,9 +21,11 @@
 #ifndef MAINPAGE_H_
 #define MAINPAGE_H_
 
+#include "qtui-export.h"
+
 #include <QWidget>
 
-class MainPage : public QWidget
+class QTUI_EXPORT MainPage : public QWidget
 {
     Q_OBJECT
 

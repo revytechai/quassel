@@ -25,6 +25,7 @@
 #include <QHeaderView>
 #include <QMessageBox>
 #include <QTextCodec>
+#include <QTimer>
 
 #include "client.h"
 #include "icon.h"
@@ -141,10 +142,18 @@ void NetworksSettingsPage::save()
             toRemove.append(id);
     }
     SaveNetworksDlg dlg(toCreate, toUpdate, toRemove, this);
-    int ret = dlg.exec();
-    if (ret == QDialog::Rejected) {
-        // canceled -> reload everything to be safe
+    const int result = dlg.exec();
+    if (result != QDialog::Accepted) {
+        // Refresh the Core's current state because it may have saved some of the changes.
         load();
+        if (result == SaveNetworksDlg::TimedOut) {
+            QMessageBox::warning(this, tr("Network Save Unconfirmed"),
+                                 tr("The Core did not confirm the network changes. Check the network list before trying again."));
+        }
+        else if (result == SaveNetworksDlg::Disconnected) {
+            QMessageBox::warning(this, tr("Disconnected From Core"),
+                                 tr("The connection closed before the Core confirmed the network changes."));
+        }
     }
     setChangedState(false);
     setEnabled(true);
@@ -1425,6 +1434,8 @@ SaveNetworksDlg::SaveNetworksDlg(const QList<NetworkInfo>& toCreate,
 
         connect(Client::instance(), &Client::networkCreated, this, &SaveNetworksDlg::clientEvent);
         connect(Client::instance(), &Client::networkRemoved, this, &SaveNetworksDlg::clientEvent);
+        connect(Client::instance(), &Client::disconnected, this, [this] { done(Disconnected); });
+        QTimer::singleShot(15000, this, [this] { done(TimedOut); });
 
         for (const NetworkId& id : toRemove) {
             Client::removeNetwork(id);

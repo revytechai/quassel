@@ -299,6 +299,38 @@ void verifyRemovedCoreIsNotReused(Client& client, AccountId accountId)
     EXPECT_FALSE(connection->connectToLastCore());
     EXPECT_EQ(connection->state(), CoreConnection::Disconnected);
 }
+
+void verifyNetworkCreation(Client& client)
+{
+    const auto existingIds = Client::networkIds();
+    ASSERT_EQ(existingIds.size(), 1);
+    const auto* existing = Client::network(existingIds.front());
+    ASSERT_NE(existing, nullptr);
+
+    NetworkInfo info;
+    info.networkId = NetworkId(-1);
+    info.networkName = "Disposable DALnet Configuration";
+    info.identity = existing->identity();
+    Network::Server server;
+    server.host = "irc.example.org";
+    server.port = 6697;
+    server.useSsl = true;
+    server.sslVerify = true;
+    info.serverList << server;
+
+    QSignalSpy created(&client, &Client::networkCreated);
+    Client::createNetwork(info);
+    ASSERT_TRUE(!created.isEmpty() || created.wait(shutdownTimeoutMs));
+    ASSERT_EQ(created.size(), 1);
+    const auto networkId = created.front().front().value<NetworkId>();
+    ASSERT_TRUE(networkId.isValid());
+    const auto* network = Client::network(networkId);
+    ASSERT_NE(network, nullptr);
+    QSignalSpy initialized(network, &SyncableObject::initDone);
+    ASSERT_TRUE(network->isInitialized() || initialized.wait(shutdownTimeoutMs));
+    EXPECT_EQ(network->networkName(), info.networkName);
+    EXPECT_EQ(network->serverList(), info.serverList);
+}
 }
 
 TEST(McpRelayTlsProcess, client)
@@ -403,6 +435,7 @@ TEST(McpRelayTlsProcess, client)
     ASSERT_EQ(networks.size(), 1);
     ASSERT_EQ(networks.first().toObject().value("networkName").toString(), fixtureNetwork);
 
+    ASSERT_NO_FATAL_FAILURE(verifyNetworkCreation(client));
     ASSERT_NO_FATAL_FAILURE(verifyRemovedCoreIsNotReused(client, accountId));
 
     QSaveFile completed(fixturePath("client-completed"));
