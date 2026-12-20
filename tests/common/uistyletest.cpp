@@ -35,7 +35,6 @@
 #include <QString>
 #include <QTemporaryDir>
 #include <QTextStream>
-#include <QTimer>
 #include <QToolButton>
 
 #include "actioncollection.h"
@@ -48,7 +47,6 @@
 #include "qssparser.h"
 #include "qtui.h"
 #include "quassel.h"
-#include "savenetworksdlg.h"
 #include "testglobal.h"
 #include "uisettings.h"
 #include "uistyle.h"
@@ -73,27 +71,6 @@ TEST(MainPageTest, ConnectButtonUsesTheSharedCoreAction)
     button->click();
     EXPECT_EQ(triggered.size(), 1);
     actions->takeAction(&connectCore);
-}
-
-TEST(NetworkSettingsTest, UnconfirmedSaveClosesWithoutReportingSuccess)
-{
-    test::QuasselTestSupport::ensureInitialized(Quassel::ClientOnly);
-    Client client(test::QuasselTestSupport::createTestUi());
-    NetworkInfo info;
-    info.networkName = "Unconfirmed Test Network";
-
-    SaveNetworksDlg waiting({info}, {}, {});
-    QTimer::singleShot(0, &client, [&client] {
-        emit client.networkRemoved(NetworkId(1));
-        emit client.disconnected();
-        emit client.networkRemoved(NetworkId(2));
-    });
-    EXPECT_EQ(waiting.exec(), SaveNetworksDlg::Disconnected);
-
-    SaveNetworksDlg noReply({info}, {}, {});
-    // Keep the test bounded even if the dialog loses its own timeout.
-    QTimer::singleShot(18000, &noReply, &QDialog::reject);
-    EXPECT_EQ(noReply.exec(), SaveNetworksDlg::TimedOut);
 }
 
 TEST(UiStyleTest, availableThemesList)

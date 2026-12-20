@@ -1435,7 +1435,7 @@ SaveNetworksDlg::SaveNetworksDlg(const QList<NetworkInfo>& toCreate,
     _progressBar->setValue(0);
 
     for (const auto& info : toCreate)
-        _pendingCreations.insert(info.networkName);
+        _pendingCreations.insert(info.networkName, info);
     _pendingRemovals = QSet<NetworkId>(toRemove.cbegin(), toRemove.cend());
     connect(Client::instance(), &Client::networkCreated, this, &SaveNetworksDlg::acknowledgeCreatedNetwork);
     connect(Client::instance(), &Client::networkRemoved, this, [this](NetworkId id) {
@@ -1461,7 +1461,13 @@ SaveNetworksDlg::SaveNetworksDlg(const QList<NetworkInfo>& toCreate,
         for (const auto& info : toUpdate) {
             const auto* net = Client::network(info.networkId);
             if (net) {
-                connect(net, &SyncableObject::updatedRemotely, this, &SaveNetworksDlg::clientEvent, Qt::SingleShotConnection);
+                _pendingUpdates.insert(info.networkId);
+                connect(net, &SyncableObject::updatedRemotely, this, [this, net, info] {
+                    if (_pendingUpdates.contains(info.networkId) && net->networkInfo() == info) {
+                        _pendingUpdates.remove(info.networkId);
+                        clientEvent();
+                    }
+                });
                 Client::updateNetwork(info);
             }
         }
@@ -1475,8 +1481,16 @@ void SaveNetworksDlg::acknowledgeCreatedNetwork(NetworkId id)
         return;
 
     const auto acknowledge = [this, net] {
-        if (_pendingCreations.remove(net->networkName()))
+        const auto pending = _pendingCreations.find(net->networkName());
+        if (_finished || pending == _pendingCreations.end())
+            return;
+
+        auto actual = net->networkInfo();
+        actual.networkId = pending->networkId;
+        if (actual == *pending) {
+            _pendingCreations.erase(pending);
             clientEvent();
+        }
     };
     if (net->isInitialized()) {
         acknowledge();
