@@ -41,6 +41,7 @@ class ChatMonitorView;
 class ClientBufferViewConfig;
 class CoreAccount;
 class CoreConnectionStatusWidget;
+class FavouriteChannels;
 class BufferViewDock;
 class BufferWidget;
 class InputWidget;
@@ -136,6 +137,7 @@ private slots:
     void showChannelList(NetworkId netId = {}, const QString& channelFilters = {}, bool listImmediately = false);
 
     void showNetworkConfig(NetworkId netId = NetworkId());
+    void connectToLastCore();
     void showCoreConnectionDlg();
     void showCoreConfigWizard(const QVariantList&, const QVariantList&);
     void showCoreInfoDlg();
@@ -258,7 +260,9 @@ private:
     TitleSetter _titleSetter;
 
     void setupActions();
+    void setupCoreConnectionActions(ActionCollection* collection);
     void setupBufferWidget();
+    void attachFavouriteChannels();
     void setupMenus();
     void setupNickWidget();
     void setupChatMonitor();
@@ -276,6 +280,7 @@ private:
     void enableMenus();
 
     QList<BufferViewDock*> _bufferViews;
+    FavouriteChannels* _favouriteChannels{nullptr};
     BufferWidget* _bufferWidget;
     NickListWidget* _nickListWidget;
     InputWidget* _inputWidget;

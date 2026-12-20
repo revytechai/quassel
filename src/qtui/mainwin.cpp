@@ -67,6 +67,7 @@
 #include "clienttransfer.h"
 #include "clienttransfermanager.h"
 #include "contextmenuactionprovider.h"
+#include "coreaccountmodel.h"
 #include "coreconfigwizard.h"
 #include "coreconnectdlg.h"
 #include "coreconnection.h"
@@ -75,6 +76,7 @@
 #include "debugbufferviewoverlay.h"
 #include "debuglogdlg.h"
 #include "debugmessagemodelfilter.h"
+#include "favouritechannels.h"
 #include "flatproxymodel.h"
 #include "icon.h"
 #include "inputwidget.h"
@@ -350,6 +352,19 @@ void MainWin::updateIcon()
     setWindowIcon(icon);
 }
 
+void MainWin::setupCoreConnectionActions(ActionCollection* collection)
+{
+    auto* connectCore = collection->addAction(
+        "ConnectCore", new Action(icon::get({"connect-quassel", "network-connect"}), tr("&Connect to Core"), collection, this, &MainWin::connectToLastCore));
+    auto* chooseCoreAccount = collection->addAction(
+        "ChooseCoreAccount", new Action(tr("Choose Core Account..."), collection, this, &MainWin::showCoreConnectionDlg));
+    connect(Client::coreConnection(), &CoreConnection::stateChanged, this, [connectCore, chooseCoreAccount](auto state) {
+        const bool disconnected = state == CoreConnection::Disconnected;
+        connectCore->setEnabled(disconnected);
+        chooseCoreAccount->setEnabled(disconnected);
+    });
+}
+
 /* #lizard forgives -- legacy Quassel UI action initialization exceeds 100 lines */
 void MainWin::setupActions()
 {
@@ -357,10 +372,10 @@ void MainWin::setupActions()
     ActionCollection* coll = QtUi::actionCollection("General", tr("General"));
 
     // File
+    setupCoreConnectionActions(coll);
     /* CPD-OFF -- action collection initialization */
     coll->addActions(
-        {{"ConnectCore", new Action(icon::get({"connect-quassel", "network-connect"}), tr("&Connect to Core..."), coll, this, &MainWin::showCoreConnectionDlg)},
-         {"DisconnectCore",
+        {{"DisconnectCore",
           new Action(icon::get({"disconnect-quassel", "network-disconnect"}), tr("&Disconnect from Core"), coll, Client::instance(), &Client::disconnectFromCore)},
          {"ChangePassword", new Action(icon::get("dialog-password"), tr("Change &Password..."), coll, this, &MainWin::showPasswordChangeDlg)},
          {"CoreInfo", new Action(icon::get("help-about"), tr("Core &Info..."), coll, this, &MainWin::showCoreInfoDlg)},
@@ -602,6 +617,7 @@ void MainWin::setupMenus()
 
     static const QStringList coreActions = QStringList() << "ConnectCore"
                                                          << "DisconnectCore"
+                                                         << "ChooseCoreAccount"
                                                          << "ChangePassword"
                                                          << "CoreInfo";
 
@@ -715,6 +731,9 @@ void MainWin::setupMenus()
 
 void MainWin::setupBufferWidget()
 {
+    _favouriteChannels = new FavouriteChannels(Client::networkModel(), this);
+    connect(_favouriteChannels, &FavouriteChannels::channelSelected, Client::bufferModel(), &BufferModel::switchToBuffer);
+
     _bufferWidget = new BufferWidget(this);
     _bufferWidget->setModel(Client::bufferModel());
     _bufferWidget->setSelectionModel(Client::bufferModel()->standardSelectionModel());
@@ -781,6 +800,12 @@ void MainWin::addBufferView(int bufferViewConfigId)
     addBufferView(Client::bufferViewManager()->clientBufferViewConfig(bufferViewConfigId));
 }
 
+void MainWin::attachFavouriteChannels()
+{
+    if (_layoutLoaded)
+        _favouriteChannels->attachToChatList(_bufferViews);
+}
+
 void MainWin::addBufferView(ClientBufferViewConfig* config)
 {
     if (!config)
@@ -792,6 +817,7 @@ void MainWin::addBufferView(ClientBufferViewConfig* config)
     // create the view and initialize it's filter
     auto* view = new BufferView(dock);
     view->setFilteredModel(Client::bufferModel(), config);
+    connect(view, &BufferView::channelMenuRequested, _favouriteChannels, &FavouriteChannels::addChannelAction);
     view->installEventFilter(_inputWidget);  // for key presses
 
     Client::bufferModel()->synchronizeView(view);
@@ -807,6 +833,7 @@ void MainWin::addBufferView(ClientBufferViewConfig* config)
     connect(dock->toggleViewAction(), &QAction::toggled, this, &MainWin::bufferViewToggled);
     connect(dock, &QDockWidget::visibilityChanged, this, &MainWin::bufferViewVisibilityChanged);
     _bufferViews.append(dock);
+    attachFavouriteChannels();
 
     if (!activeBufferView())
         nextBufferView();
@@ -833,6 +860,7 @@ void MainWin::removeBufferView(int bufferViewConfigId)
                 nextBufferView();
             }
 
+            attachFavouriteChannels();
             dock->deleteLater();
         }
     }
@@ -867,6 +895,7 @@ void MainWin::bufferViewVisibilityChanged(bool visible)
     Q_ASSERT(dock);
     if ((!dock->isHidden() && !activeBufferView()) || (dock->isHidden() && dock->isActive()))
         nextBufferView();
+    attachFavouriteChannels();
 }
 
 BufferView* MainWin::allBuffersView() const
@@ -900,6 +929,7 @@ void MainWin::changeActiveBufferView(int bufferViewId)
         if (dock->bufferViewId() == bufferViewId && !dock->isHidden()) {
             _activeBufferViewIndex = i;
             dock->setActive(true);
+            attachFavouriteChannels();
             return;
         }
     }
@@ -980,6 +1010,7 @@ void MainWin::changeActiveBufferView(bool backwards)
             continue;
 
         dock->setActive(true);
+        attachFavouriteChannels();
         return;
     }
 
@@ -1322,7 +1353,6 @@ void MainWin::setConnectedState()
 {
     ActionCollection* coll = QtUi::actionCollection("General");
 
-    coll->action("ConnectCore")->setEnabled(false);
     coll->action("DisconnectCore")->setEnabled(true);
     coll->action("ChangePassword")->setEnabled(true);
     coll->action("CoreInfo")->setEnabled(true);
@@ -1387,15 +1417,20 @@ void MainWin::loadLayout()
     if (state.isEmpty()) {
         for (BufferViewDock* view : _bufferViews)
             view->show();
-        _layoutLoaded = true;
-        return;
     }
-    restoreState(state, accountId);
-    int bufferViewId = s.value(QString("ActiveBufferView-%1").arg(accountId), -1).toInt();
-    if (bufferViewId >= 0)
-        changeActiveBufferView(bufferViewId);
+    else {
+        restoreState(state, accountId);
+        int bufferViewId = s.value(QString("ActiveBufferView-%1").arg(accountId), -1).toInt();
+        if (bufferViewId >= 0)
+            changeActiveBufferView(bufferViewId);
+    }
 
+    auto account = Client::currentCoreAccount();
+    if (account.isValid() && !account.isInternal() && account.uuid().isNull())
+        account = Client::coreAccountModel()->account(account.accountId());
+    _favouriteChannels->setAccount(account);
     _layoutLoaded = true;
+    attachFavouriteChannels();
 }
 
 void MainWin::saveLayout()
@@ -1414,6 +1449,8 @@ void MainWin::disconnectedFromCore()
     // save core specific layout and remove bufferviews;
     saveLayout();
     _layoutLoaded = false;
+    _favouriteChannels->setAccount({});
+    _favouriteChannels->attachToChatList({});
 
     QVariant actionData;
     BufferViewDock* dock;
@@ -1457,7 +1494,6 @@ void MainWin::setDisconnectedState()
 {
     ActionCollection* coll = QtUi::actionCollection("General");
     // ui.menuCore->setEnabled(false);
-    coll->action("ConnectCore")->setEnabled(true);
     coll->action("DisconnectCore")->setEnabled(false);
     coll->action("CoreInfo")->setEnabled(false);
     coll->action("ChangePassword")->setEnabled(false);
@@ -1545,8 +1581,19 @@ void MainWin::handleCoreConnectionError(const QString& error)
     QMessageBox::critical(this, tr("Core Connection Error"), error, QMessageBox::Ok);
 }
 
+void MainWin::connectToLastCore()
+{
+    auto* connection = Client::coreConnection();
+    if (connection->state() == CoreConnection::Disconnected && !connection->connectToLastCore()) {
+        statusBar()->showMessage(tr("Choose a Core account from the File menu to connect."));
+    }
+}
+
 void MainWin::showCoreConnectionDlg()
 {
+    if (Client::coreConnection()->state() != CoreConnection::Disconnected)
+        return;
+
     CoreConnectDlg dlg{this};
     if (dlg.exec() == QDialog::Accepted) {
         AccountId accId = dlg.selectedAccount();

@@ -25,13 +25,16 @@
 #include <QHeaderView>
 #include <QMessageBox>
 #include <QTextCodec>
+#include <QTimer>
 
 #include "client.h"
 #include "icon.h"
 #include "identity.h"
 #include "network.h"
 #include "presetnetworks.h"
+#include "savenetworksdlg.h"
 #include "settingspagedlg.h"
+#include "ui_saveidentitiesdlg.h"
 #include "util.h"
 #include "widgethelpers.h"
 
@@ -39,6 +42,17 @@
 #include "irccap.h"
 
 #include "settingspages/identitiessettingspage.h"
+
+namespace {
+bool matchesRequestedNetwork(NetworkInfo actual, const NetworkInfo& requested)
+{
+    // The Core assigns the ID on create and keeps skipped capabilities sorted.
+    actual.networkId = requested.networkId;
+    auto expected = Client::networkInfoForCore(requested);
+    expected.skipCaps.sort();
+    return Client::networkInfoForCore(actual) == expected;
+}
+}
 
 NetworksSettingsPage::NetworksSettingsPage(QWidget* parent)
     : SettingsPage(tr("IRC"), tr("Networks"), parent)
@@ -130,7 +144,7 @@ void NetworksSettingsPage::save()
             ++i;
         }
         else {
-            if ((*i) != Client::network((*i).networkId)->networkInfo()) {
+            if (!matchesRequestedNetwork(Client::network((*i).networkId)->networkInfo(), *i)) {
                 toUpdate.append(*i);
             }
             ++i;
@@ -141,13 +155,21 @@ void NetworksSettingsPage::save()
             toRemove.append(id);
     }
     SaveNetworksDlg dlg(toCreate, toUpdate, toRemove, this);
-    int ret = dlg.exec();
-    if (ret == QDialog::Rejected) {
-        // canceled -> reload everything to be safe
+    const int result = dlg.exec();
+    if (result != QDialog::Accepted) {
+        // Refresh the Core's current state because it may have saved some of the changes.
         load();
+        if (result == SaveNetworksDlg::TimedOut) {
+            QMessageBox::warning(this, tr("Network Save Unconfirmed"),
+                                 tr("The Core did not confirm the network changes. Check the network list before trying again."));
+        }
+        else if (result == SaveNetworksDlg::Disconnected) {
+            QMessageBox::warning(this, tr("Disconnected From Core"),
+                                 tr("The connection closed before the Core confirmed the network changes."));
+        }
     }
     setChangedState(false);
-    setEnabled(true);
+    setEnabled(Client::isConnected());
 }
 
 void NetworksSettingsPage::load()
@@ -256,7 +278,7 @@ bool NetworksSettingsPage::testHasChanged()
     for (const NetworkId& id : ids) {
         if (id < 0)
             return true;
-        if (Client::network(id)->networkInfo() != networkInfos[id])
+        if (!matchesRequestedNetwork(Client::network(id)->networkInfo(), networkInfos[id]))
             return true;
     }
     return false;
@@ -633,18 +655,17 @@ void NetworksSettingsPage::displayNetwork(NetworkId id)
         ui.sasl->setChecked(info.useSasl);
         ui.saslAccount->setText(info.saslAccount);
         ui.saslPassword->setText(info.saslPassword);
-        if (info.codecForEncoding.isEmpty()) {
-            ui.sendEncoding->setCurrentIndex(ui.sendEncoding->findText(Network::defaultCodecForEncoding()));
-            ui.recvEncoding->setCurrentIndex(ui.recvEncoding->findText(Network::defaultCodecForDecoding()));
-            ui.serverEncoding->setCurrentIndex(ui.serverEncoding->findText(Network::defaultCodecForServer()));
-            ui.useCustomEncodings->setChecked(false);
-        }
-        else {
-            ui.sendEncoding->setCurrentIndex(ui.sendEncoding->findText(info.codecForEncoding));
-            ui.recvEncoding->setCurrentIndex(ui.recvEncoding->findText(info.codecForDecoding));
-            ui.serverEncoding->setCurrentIndex(ui.serverEncoding->findText(info.codecForServer));
-            ui.useCustomEncodings->setChecked(true);
-        }
+        const auto codecs = Client::networkInfoForCore(info);
+        const auto defaults = Client::networkInfoForCore(NetworkInfo{});
+        ui.useCustomEncodings->setChecked(codecs.codecForEncoding != defaults.codecForEncoding
+                                         || codecs.codecForDecoding != defaults.codecForDecoding
+                                         || codecs.codecForServer != defaults.codecForServer);
+        ui.sendEncoding->setCurrentIndex(ui.sendEncoding->findText(
+            codecs.codecForEncoding.isEmpty() ? Network::defaultCodecForEncoding() : codecs.codecForEncoding));
+        ui.recvEncoding->setCurrentIndex(ui.recvEncoding->findText(
+            codecs.codecForDecoding.isEmpty() ? Network::defaultCodecForDecoding() : codecs.codecForDecoding));
+        ui.serverEncoding->setCurrentIndex(ui.serverEncoding->findText(
+            codecs.codecForServer.isEmpty() ? Network::defaultCodecForServer() : codecs.codecForServer));
         ui.autoReconnect->setChecked(info.useAutoReconnect);
         ui.reconnectInterval->setValue(info.autoReconnectInterval);
         ui.reconnectRetries->setValue(info.autoReconnectRetries);
@@ -697,9 +718,14 @@ void NetworksSettingsPage::saveToNetworkInfo(NetworkInfo& info)
         info.codecForServer.clear();
     }
     else {
-        info.codecForEncoding = ui.sendEncoding->currentText().toLatin1();
-        info.codecForDecoding = ui.recvEncoding->currentText().toLatin1();
-        info.codecForServer = ui.serverEncoding->currentText().toLatin1();
+        const auto storeCodec = [](QByteArray& current, const QComboBox* choice, const QByteArray& defaultCodec) {
+            const auto selected = choice->currentText().toLatin1();
+            if (!current.isEmpty() || selected != defaultCodec)
+                current = selected;
+        };
+        storeCodec(info.codecForEncoding, ui.sendEncoding, Network::defaultCodecForEncoding());
+        storeCodec(info.codecForDecoding, ui.recvEncoding, Network::defaultCodecForDecoding());
+        storeCodec(info.codecForServer, ui.serverEncoding, Network::defaultCodecForServer());
     }
     info.useAutoReconnect = ui.autoReconnect->isChecked();
     info.autoReconnectInterval = ui.reconnectInterval->value();
@@ -1155,7 +1181,6 @@ NetworkAddDlg::NetworkAddDlg(QStringList exist, QWidget* parent)
     , existing(std::move(exist))
 {
     ui.setupUi(this);
-    ui.useSSL->setIcon(icon::get("document-encrypt"));
 
     // Whenever useSSL is toggled, update the port number if not changed from the default
     connect(ui.useSSL, &QAbstractButton::toggled, this, &NetworkAddDlg::updateSslPort);
@@ -1276,7 +1301,6 @@ ServerEditDlg::ServerEditDlg(const Network::Server& server, QWidget* parent)
     : QDialog(parent)
 {
     ui.setupUi(this);
-    ui.useSSL->setIcon(icon::get("document-encrypt"));
     ui.host->setText(server.host);
     ui.host->setFocus();
     ui.port->setValue(server.port);
@@ -1416,45 +1440,92 @@ SaveNetworksDlg::SaveNetworksDlg(const QList<NetworkInfo>& toCreate,
                                  const QList<NetworkId>& toRemove,
                                  QWidget* parent)
     : QDialog(parent)
+    , _expectedEvents(toCreate.count() + toUpdate.count() + toRemove.count())
 {
+    Ui::SaveIdentitiesDlg ui;
     ui.setupUi(this);
+    _progressBar = ui.progressBar;
 
-    numevents = toCreate.count() + toUpdate.count() + toRemove.count();
-    rcvevents = 0;
-    if (numevents) {
-        ui.progressBar->setMaximum(numevents);
-        ui.progressBar->setValue(0);
+    _progressBar->setMaximum(_expectedEvents);
+    _progressBar->setValue(0);
 
-        connect(Client::instance(), &Client::networkCreated, this, &SaveNetworksDlg::clientEvent);
-        connect(Client::instance(), &Client::networkRemoved, this, &SaveNetworksDlg::clientEvent);
+    for (const auto& info : toCreate)
+        _pendingCreations.insert(info.networkName, info);
+    _pendingRemovals = QSet<NetworkId>(toRemove.cbegin(), toRemove.cend());
+    connect(Client::instance(), &Client::networkCreated, this, &SaveNetworksDlg::acknowledgeCreatedNetwork);
+    connect(Client::instance(), &Client::networkRemoved, this, [this](NetworkId id) {
+        if (_pendingRemovals.remove(id))
+            clientEvent();
+    });
+    connect(Client::instance(), &Client::disconnected, this, [this] { done(Disconnected); });
+    QTimer::singleShot(15000, this, [this] { done(TimedOut); });
 
-        for (const NetworkId& id : toRemove) {
+    // Start after exec() enters the event loop so a synchronous Core reply can close the dialog.
+    QTimer::singleShot(0, this, [this, toCreate, toUpdate, toRemove] {
+        if (_finished)
+            return;
+        if (_expectedEvents == 0) {
+            accept();
+            return;
+        }
+
+        for (const auto& id : toRemove)
             Client::removeNetwork(id);
-        }
-        for (const NetworkInfo& info : toCreate) {
+        for (const auto& info : toCreate)
             Client::createNetwork(info);
-        }
-        for (const NetworkInfo& info : toUpdate) {
-            const Network* net = Client::network(info.networkId);
-            if (!net) {
-                qWarning() << "Invalid client network!";
-                numevents--;
-                continue;
+        for (const auto& info : toUpdate) {
+            const auto* net = Client::network(info.networkId);
+            if (net) {
+                _pendingUpdates.insert(info.networkId);
+                connect(net, &SyncableObject::updatedRemotely, this, [this, net, info] {
+                    if (_pendingUpdates.contains(info.networkId) && matchesRequestedNetwork(net->networkInfo(), info)) {
+                        _pendingUpdates.remove(info.networkId);
+                        clientEvent();
+                    }
+                });
+                Client::updateNetwork(info);
             }
-            // FIXME this only checks for one changed item rather than all!
-            connect(net, &SyncableObject::updatedRemotely, this, &SaveNetworksDlg::clientEvent);
-            Client::updateNetwork(info);
         }
+    });
+}
+
+void SaveNetworksDlg::acknowledgeCreatedNetwork(NetworkId id)
+{
+    const auto* net = Client::network(id);
+    if (_finished || !net || _pendingCreations.isEmpty())
+        return;
+
+    const auto acknowledge = [this, net] {
+        const auto pending = _pendingCreations.find(net->networkName());
+        if (_finished || pending == _pendingCreations.end())
+            return;
+
+        if (matchesRequestedNetwork(net->networkInfo(), *pending)) {
+            _pendingCreations.erase(pending);
+            clientEvent();
+        }
+    };
+    if (net->isInitialized()) {
+        acknowledge();
     }
     else {
-        qWarning() << "Sync dialog called without stuff to change!";
-        accept();
+        connect(net, &SyncableObject::initDone, this, acknowledge, Qt::SingleShotConnection);
     }
+}
+
+void SaveNetworksDlg::done(int result)
+{
+    if (_finished)
+        return;
+    _finished = true;
+    QDialog::done(result);
 }
 
 void SaveNetworksDlg::clientEvent()
 {
-    ui.progressBar->setValue(++rcvevents);
-    if (rcvevents >= numevents)
+    if (_finished)
+        return;
+    _progressBar->setValue(++_receivedEvents);
+    if (_receivedEvents >= _expectedEvents)
         accept();
 }

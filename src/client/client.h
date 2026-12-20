@@ -115,6 +115,7 @@ public:
 
     static void createNetwork(const NetworkInfo& info, const QStringList& persistentChannels = QStringList());
     static void updateNetwork(const NetworkInfo& info);
+    static NetworkInfo networkInfoForCore(const NetworkInfo& info);
     static void removeNetwork(NetworkId id);
     static void addNetwork(Network*);
 

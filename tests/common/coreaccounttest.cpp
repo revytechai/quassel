@@ -228,8 +228,12 @@ TEST(CoreAccountTest, settingsAccountManagement)
     EXPECT_TRUE(accounts.contains(AccountId(2)));
 
     // Clear all
+    const auto uuid = QUuid::createUuid();
+    settings.setLastSuccessfulAccount(uuid);
+    EXPECT_EQ(settings.lastSuccessfulAccount(), uuid);
     settings.clearAccounts();
     EXPECT_TRUE(settings.knownAccounts().isEmpty());
+    EXPECT_TRUE(settings.lastSuccessfulAccount().isNull());
 }
 
 TEST(CoreAccountTest, settingsAutoConnectOptions)

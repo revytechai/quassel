@@ -75,6 +75,7 @@ public:
 
 public slots:
     bool connectToCore(AccountId = 0);
+    bool connectToLastCore();
     void reconnectToCore();
     void disconnectFromCore();
     void internalSessionStateReceived(const Protocol::SessionState& sessionState);

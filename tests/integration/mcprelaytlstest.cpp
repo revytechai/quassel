@@ -29,6 +29,7 @@
 #include <QUuid>
 
 #include "client.h"
+#include "clientsettings.h"
 #include "core.h"
 #include "coreaccountmodel.h"
 #include "coreconnection.h"
@@ -250,6 +251,125 @@ TEST(McpRelayTlsProcess, core)
     EXPECT_TRUE(QFile::exists(stop));
 }
 
+namespace {
+void verifyRepeatedCoreReconnect(Client& client, AccountId accountId)
+{
+    auto* connection = Client::coreConnection();
+    CoreAccountSettings accountSettings;
+    QSignalSpy connected(&client, &Client::connected);
+    const auto uuid = connection->currentAccount().uuid();
+    ASSERT_FALSE(uuid.isNull());
+    ASSERT_EQ(accountSettings.lastSuccessfulAccount(), uuid);
+
+    CoreAccount otherAccount;
+    otherAccount.setAccountName("Different Startup Core");
+    const auto otherAccountId = Client::coreAccountModel()->createOrUpdateAccount(otherAccount);
+    accountSettings.setAutoConnectOnStartup(false);
+    accountSettings.setAutoConnectToFixedAccount(true);
+    accountSettings.setAutoConnectAccount(otherAccountId);
+
+    QSignalSpy disconnected(&client, &Client::disconnected);
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        disconnected.clear();
+        connected.clear();
+        connection->disconnectFromCore();
+        ASSERT_TRUE(!disconnected.isEmpty() || disconnected.wait(shutdownTimeoutMs));
+        ASSERT_EQ(connection->state(), CoreConnection::Disconnected);
+
+        ASSERT_TRUE(connection->connectToLastCore());
+        EXPECT_FALSE(connection->connectToLastCore());
+        EXPECT_FALSE(connection->connectToCore(otherAccountId));
+        ASSERT_TRUE(Client::isConnected() || connected.wait(startupTimeoutMs));
+        EXPECT_EQ(connection->state(), CoreConnection::Synchronized);
+        EXPECT_EQ(connection->currentAccount().accountId(), accountId);
+        EXPECT_EQ(accountSettings.lastSuccessfulAccount(), uuid);
+    }
+}
+
+void verifyRemovedCoreIsNotReused(Client& client, AccountId accountId)
+{
+    auto* connection = Client::coreConnection();
+    QSignalSpy disconnected(&client, &Client::disconnected);
+    connection->disconnectFromCore();
+    ASSERT_TRUE(!disconnected.isEmpty() || disconnected.wait(shutdownTimeoutMs));
+    auto* model = Client::coreAccountModel();
+    model->removeAccount(accountId);
+    model->save();
+    ASSERT_EQ(model->createOrUpdateAccount(CoreAccount{}), accountId);
+    EXPECT_FALSE(connection->connectToLastCore());
+    EXPECT_EQ(connection->state(), CoreConnection::Disconnected);
+}
+
+void verifyNetworkCreation(Client& client, bool legacyCore)
+{
+    const auto existingIds = Client::networkIds();
+    ASSERT_FALSE(existingIds.isEmpty());
+    const auto* existing = Client::network(existingIds.front());
+    ASSERT_NE(existing, nullptr);
+
+    NetworkInfo info;
+    info.networkId = NetworkId(-1);
+    info.networkName = legacyCore ? "Disposable Legacy Core Network" : "Disposable DALnet Configuration";
+    info.identity = existing->identity();
+    Network::Server server;
+    server.host = "irc.example.org";
+    server.port = 6697;
+    server.useSsl = true;
+    server.sslVerify = true;
+    info.serverList << server;
+
+    QSignalSpy created(&client, &Client::networkCreated);
+    Client::createNetwork(info);
+    ASSERT_TRUE(!created.isEmpty() || created.wait(shutdownTimeoutMs));
+    ASSERT_EQ(created.size(), 1);
+    const auto networkId = created.front().front().value<NetworkId>();
+    ASSERT_TRUE(networkId.isValid());
+    const auto* network = Client::network(networkId);
+    ASSERT_NE(network, nullptr);
+    QSignalSpy initialized(network, &SyncableObject::initDone);
+    ASSERT_TRUE(network->isInitialized() || initialized.wait(shutdownTimeoutMs));
+    EXPECT_EQ(network->networkName(), info.networkName);
+    EXPECT_EQ(network->serverList(), info.serverList);
+    if (legacyCore) {
+        EXPECT_EQ(network->codecForServer(), Network::defaultCodecForServer());
+        EXPECT_EQ(network->codecForEncoding(), Network::defaultCodecForEncoding());
+        EXPECT_EQ(network->codecForDecoding(), Network::defaultCodecForDecoding());
+
+        auto update = network->networkInfo();
+        update.codecForServer = "ISO-8859-15";
+        Client::updateNetwork(update);
+        QTRY_COMPARE(network->codecForServer(), QByteArray("ISO-8859-15"));
+
+        update.codecForServer.clear();
+        update.codecForEncoding.clear();
+        update.codecForDecoding = "UTF-8";
+        Client::updateNetwork(update);
+        QTRY_COMPARE(network->codecForDecoding(), QByteArray("UTF-8"));
+        QTRY_COMPARE(network->codecForServer(), Network::defaultCodecForServer());
+        EXPECT_EQ(network->codecForEncoding(), Network::defaultCodecForEncoding());
+    }
+    else {
+        EXPECT_TRUE(network->codecForServer().isEmpty());
+        EXPECT_TRUE(network->codecForEncoding().isEmpty());
+        EXPECT_TRUE(network->codecForDecoding().isEmpty());
+    }
+}
+
+void verifyDefaultCodecCompatibility(Client& client)
+{
+    ASSERT_TRUE(Client::isCoreFeatureEnabled(Quassel::Feature::DefaultNetworkCodecs));
+    ASSERT_NO_FATAL_FAILURE(verifyNetworkCreation(client, false));
+
+    auto* peer = Client::coreConnection()->peer().data();
+    const auto currentFeatures = peer->features();
+    auto legacyFeatures = currentFeatures.toStringList();
+    ASSERT_TRUE(legacyFeatures.removeOne("DefaultNetworkCodecs"));
+    peer->setFeatures(Quassel::Features(legacyFeatures, currentFeatures.toLegacyFeatures()));
+    ASSERT_NO_FATAL_FAILURE(verifyNetworkCreation(client, true));
+    peer->setFeatures(currentFeatures);
+}
+}
+
 TEST(McpRelayTlsProcess, client)
 {
     if (qEnvironmentVariable("QUASSEL_RELAY_TEST_ROLE") != "client")
@@ -279,12 +399,17 @@ TEST(McpRelayTlsProcess, client)
     account.setUseKeychain(false);
     account.setStorePassword(false);
     const auto accountId = Client::coreAccountModel()->createOrUpdateAccount(account);
+    CoreAccountSettings accountSettings;
+    accountSettings.setLastAccount(accountId);
+    EXPECT_FALSE(connection->connectToLastCore());
     QSignalSpy connected(&client, &Client::connected);
     QSignalSpy errors(connection, &CoreConnection::connectionError);
     ASSERT_TRUE(connection->connectToCore(accountId));
     ASSERT_TRUE(Client::isConnected() || connected.wait(startupTimeoutMs))
         << (errors.isEmpty() ? "The client did not synchronize." : qPrintable(errors.front().front().toString()));
     ASSERT_EQ(connection->state(), CoreConnection::Synchronized);
+    ASSERT_NO_FATAL_FAILURE(verifyRepeatedCoreReconnect(client, accountId));
+
     const auto* peer = qobject_cast<RemotePeer*>(connection->peer().data());
     ASSERT_NE(peer, nullptr);
     ASSERT_TRUE(peer->isEncrypted());
@@ -346,6 +471,9 @@ TEST(McpRelayTlsProcess, client)
     const auto networks = QJsonDocument::fromJson(text).object().value("networks").toArray();
     ASSERT_EQ(networks.size(), 1);
     ASSERT_EQ(networks.first().toObject().value("networkName").toString(), fixtureNetwork);
+
+    ASSERT_NO_FATAL_FAILURE(verifyDefaultCodecCompatibility(client));
+    ASSERT_NO_FATAL_FAILURE(verifyRemovedCoreIsNotReused(client, accountId));
 
     QSaveFile completed(fixturePath("client-completed"));
     ASSERT_TRUE(completed.open(QIODevice::WriteOnly));

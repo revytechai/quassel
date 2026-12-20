@@ -428,6 +428,8 @@ void BufferView::addActionsToMenu(QMenu* contextMenu, const QModelIndex& index)
     indexList.prepend(index);
 
     GraphicalUi::contextMenuActionProvider()->addActions(contextMenu, indexList, this, &BufferView::menuActionTriggered, (bool)config());
+    if (index.data(NetworkModel::BufferTypeRole).toInt() == BufferInfo::ChannelBuffer)
+        emit channelMenuRequested(contextMenu, index.data(NetworkModel::BufferIdRole).value<BufferId>());
 }
 
 void BufferView::addFilterActions(QMenu* contextMenu, const QModelIndex& index)
@@ -707,6 +709,7 @@ BufferViewDock::BufferViewDock(BufferViewConfig* config, QWidget* parent)
     setObjectName("BufferViewDock-" + QString::number(config->bufferViewId()));
     toggleViewAction()->setData(config->bufferViewId());
     setAllowedAreas(Qt::RightDockWidgetArea | Qt::LeftDockWidgetArea);
+    connect(this, &QDockWidget::visibilityChanged, this, [this](bool visible) { _chatListVisible = visible; });
     connect(config, &BufferViewConfig::bufferViewNameSet, this, &BufferViewDock::bufferViewRenamed);
     connect(config, &BufferViewConfig::configChanged, this, &BufferViewDock::configChanged);
     updateTitle();
@@ -870,6 +873,11 @@ void BufferViewDock::setWidget(QWidget* newWidget)
     _childWidget = newWidget;
 
     connect(_filterEdit, &QLineEdit::textChanged, bufferView(), &BufferView::filterTextChanged);
+}
+
+void BufferViewDock::addHeaderWidget(QWidget* header)
+{
+    static_cast<QVBoxLayout*>(_widget->layout())->insertWidget(0, header);
 }
 
 void BufferViewDock::activateFilter()

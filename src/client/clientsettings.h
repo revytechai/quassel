@@ -27,6 +27,7 @@
 
 class QHostAddress;
 class QSslSocket;
+class QUuid;
 
 class CLIENT_EXPORT ClientSettings : public Settings
 {
@@ -54,6 +55,8 @@ public:
     QList<AccountId> knownAccounts() const;
     AccountId lastAccount() const;
     void setLastAccount(AccountId);
+    QUuid lastSuccessfulAccount() const;
+    void setLastSuccessfulAccount(const QUuid& uuid);
     AccountId autoConnectAccount() const;
     void setAutoConnectAccount(AccountId);
     bool autoConnectOnStartup() const;

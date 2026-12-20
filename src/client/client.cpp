@@ -203,7 +203,23 @@ const Network* Client::network(NetworkId networkid)
 
 void Client::createNetwork(const NetworkInfo& info, const QStringList& persistentChannels)
 {
-    emit instance()->requestCreateNetwork(info, persistentChannels);
+    emit instance()->requestCreateNetwork(networkInfoForCore(info), persistentChannels);
+}
+
+NetworkInfo Client::networkInfoForCore(const NetworkInfo& info)
+{
+    if (isCoreFeatureEnabled(Quassel::Feature::DefaultNetworkCodecs))
+        return info;
+
+    // Older Cores can bind null codec fields to SQL columns that require a value.
+    NetworkInfo wireInfo = info;
+    if (wireInfo.codecForServer.isEmpty())
+        wireInfo.codecForServer = Network::defaultCodecForServer();
+    if (wireInfo.codecForEncoding.isEmpty())
+        wireInfo.codecForEncoding = Network::defaultCodecForEncoding();
+    if (wireInfo.codecForDecoding.isEmpty())
+        wireInfo.codecForDecoding = Network::defaultCodecForDecoding();
+    return wireInfo;
 }
 
 void Client::removeNetwork(NetworkId id)
@@ -218,7 +234,7 @@ void Client::updateNetwork(const NetworkInfo& info)
         qWarning() << "Update for unknown network requested:" << info;
         return;
     }
-    netptr->requestSetNetworkInfo(info);
+    netptr->requestSetNetworkInfo(networkInfoForCore(info));
 }
 
 void Client::addNetwork(Network* net)

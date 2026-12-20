@@ -21,23 +21,16 @@
 #ifndef MAINPAGE_H_
 #define MAINPAGE_H_
 
+#include "qtui-export.h"
+
 #include <QWidget>
 
-class QPushButton;
-
-class MainPage : public QWidget
+class QTUI_EXPORT MainPage : public QWidget
 {
     Q_OBJECT
 
 public:
     MainPage(QWidget* parent = nullptr);
-
-private slots:
-    void showCoreConnectionDlg();
-    void coreConnectionStateChanged();
-
-private:
-    QPushButton* _connectButton;
 };
 
 #endif

@@ -31,7 +31,6 @@
 #include "ui_networkadddlg.h"
 #include "ui_networkeditdlg.h"
 #include "ui_networkssettingspage.h"
-#include "ui_saveidentitiesdlg.h"
 #include "ui_servereditdlg.h"
 
 class NetworksSettingsPage : public SettingsPage
@@ -266,25 +265,6 @@ private:
     Ui::CapsEditDlg ui;
 
     QString oldSkipCapsString;
-};
-
-class SaveNetworksDlg : public QDialog
-{
-    Q_OBJECT
-
-public:
-    SaveNetworksDlg(const QList<NetworkInfo>& toCreate,
-                    const QList<NetworkInfo>& toUpdate,
-                    const QList<NetworkId>& toRemove,
-                    QWidget* parent = nullptr);
-
-private slots:
-    void clientEvent();
-
-private:
-    Ui::SaveIdentitiesDlg ui;
-
-    int numevents, rcvevents;
 };
 
 #endif

@@ -20,9 +20,10 @@
 
 #pragma once
 
+#include "qtui-export.h"
 #include "uisettings.h"
 
-class QtUiSettings : public UiSettings
+class QTUI_EXPORT QtUiSettings : public UiSettings
 {
 public:
     QtUiSettings();

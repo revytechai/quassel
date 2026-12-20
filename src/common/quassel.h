@@ -147,6 +147,7 @@ public:
         McpTokenManagement,   ///< Manage per-user MCP tokens, admin user management, and agent policies
         McpClientPassthrough, ///< Relay MCP requests over an encrypted Quassel connection
         McpTokenReplies,      ///< Receive a newly created MCP token on the requesting connection
+        DefaultNetworkCodecs, ///< Store network defaults when the codec fields are empty
     };
     Q_ENUM(Feature)
 
