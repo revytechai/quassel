@@ -1445,7 +1445,7 @@ SaveNetworksDlg::SaveNetworksDlg(const QList<NetworkInfo>& toCreate,
     _progressBar->setValue(0);
 
     for (const auto& info : toCreate)
-        _pendingCreations.insert(info.networkName, info);
+        _pendingCreations.insert(info.networkName, Client::networkInfoForCore(info));
     _pendingRemovals = QSet<NetworkId>(toRemove.cbegin(), toRemove.cend());
     connect(Client::instance(), &Client::networkCreated, this, &SaveNetworksDlg::acknowledgeCreatedNetwork);
     connect(Client::instance(), &Client::networkRemoved, this, [this](NetworkId id) {
@@ -1472,9 +1472,10 @@ SaveNetworksDlg::SaveNetworksDlg(const QList<NetworkInfo>& toCreate,
             const auto* net = Client::network(info.networkId);
             if (net) {
                 _pendingUpdates.insert(info.networkId);
-                connect(net, &SyncableObject::updatedRemotely, this, [this, net, info] {
-                    if (_pendingUpdates.contains(info.networkId) && matchesRequestedNetwork(net->networkInfo(), info)) {
-                        _pendingUpdates.remove(info.networkId);
+                const auto expected = Client::networkInfoForCore(info);
+                connect(net, &SyncableObject::updatedRemotely, this, [this, net, expected] {
+                    if (_pendingUpdates.contains(expected.networkId) && matchesRequestedNetwork(net->networkInfo(), expected)) {
+                        _pendingUpdates.remove(expected.networkId);
                         clientEvent();
                     }
                 });

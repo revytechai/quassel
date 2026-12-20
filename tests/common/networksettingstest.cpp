@@ -52,7 +52,9 @@ TEST(NetworkSettingsTest, ConfirmsOnlyMatchingNetworkChanges)
     }
 
     auto* network = new Network(NetworkId(3), &client);
-    network->setNetworkName("Original Test Network");
+    NetworkInfo original;
+    original.networkName = "Original Test Network";
+    network->setNetworkInfo(Client::networkInfoForCore(original));
     Client::addNetwork(network);
     auto requested = network->networkInfo();
     requested.networkName = "Updated Test Network";
@@ -80,7 +82,8 @@ TEST(NetworkSettingsTest, ConfirmsOnlyMatchingNetworkChanges)
     SaveNetworksDlg creating({creation}, {}, {});
     QTimer::singleShot(10, &creating, [&client, &creating, creation] {
         auto* unrelated = new Network(NetworkId(4), &client);
-        auto other = creation;
+        const auto expected = Client::networkInfoForCore(creation);
+        auto other = expected;
         other.serverList.front().host = "other.example.org";
         unrelated->setNetworkInfo(other);
         unrelated->setInitialized();
@@ -89,7 +92,7 @@ TEST(NetworkSettingsTest, ConfirmsOnlyMatchingNetworkChanges)
 
         auto* matching = new Network(NetworkId(5), &client);
         Client::addNetwork(matching);
-        matching->setNetworkInfo(creation);
+        matching->setNetworkInfo(expected);
         EXPECT_TRUE(creating.isVisible());
         matching->setInitialized();
     });

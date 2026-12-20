@@ -300,16 +300,16 @@ void verifyRemovedCoreIsNotReused(Client& client, AccountId accountId)
     EXPECT_EQ(connection->state(), CoreConnection::Disconnected);
 }
 
-void verifyNetworkCreation(Client& client)
+void verifyNetworkCreation(Client& client, bool legacyCore)
 {
     const auto existingIds = Client::networkIds();
-    ASSERT_EQ(existingIds.size(), 1);
+    ASSERT_FALSE(existingIds.isEmpty());
     const auto* existing = Client::network(existingIds.front());
     ASSERT_NE(existing, nullptr);
 
     NetworkInfo info;
     info.networkId = NetworkId(-1);
-    info.networkName = "Disposable DALnet Configuration";
+    info.networkName = legacyCore ? "Disposable Legacy Core Network" : "Disposable DALnet Configuration";
     info.identity = existing->identity();
     Network::Server server;
     server.host = "irc.example.org";
@@ -330,6 +330,39 @@ void verifyNetworkCreation(Client& client)
     ASSERT_TRUE(network->isInitialized() || initialized.wait(shutdownTimeoutMs));
     EXPECT_EQ(network->networkName(), info.networkName);
     EXPECT_EQ(network->serverList(), info.serverList);
+    if (legacyCore) {
+        EXPECT_EQ(network->codecForServer(), Network::defaultCodecForServer());
+        EXPECT_EQ(network->codecForEncoding(), Network::defaultCodecForEncoding());
+        EXPECT_EQ(network->codecForDecoding(), Network::defaultCodecForDecoding());
+
+        auto update = network->networkInfo();
+        update.codecForServer.clear();
+        update.codecForEncoding.clear();
+        update.codecForDecoding = "UTF-8";
+        Client::updateNetwork(update);
+        QTRY_COMPARE(network->codecForDecoding(), QByteArray("UTF-8"));
+        EXPECT_EQ(network->codecForServer(), Network::defaultCodecForServer());
+        EXPECT_EQ(network->codecForEncoding(), Network::defaultCodecForEncoding());
+    }
+    else {
+        EXPECT_TRUE(network->codecForServer().isEmpty());
+        EXPECT_TRUE(network->codecForEncoding().isEmpty());
+        EXPECT_TRUE(network->codecForDecoding().isEmpty());
+    }
+}
+
+void verifyDefaultCodecCompatibility(Client& client)
+{
+    ASSERT_TRUE(Client::isCoreFeatureEnabled(Quassel::Feature::DefaultNetworkCodecs));
+    ASSERT_NO_FATAL_FAILURE(verifyNetworkCreation(client, false));
+
+    auto* peer = Client::coreConnection()->peer().data();
+    const auto currentFeatures = peer->features();
+    auto legacyFeatures = currentFeatures.toStringList();
+    ASSERT_TRUE(legacyFeatures.removeOne("DefaultNetworkCodecs"));
+    peer->setFeatures(Quassel::Features(legacyFeatures, currentFeatures.toLegacyFeatures()));
+    ASSERT_NO_FATAL_FAILURE(verifyNetworkCreation(client, true));
+    peer->setFeatures(currentFeatures);
 }
 }
 
@@ -435,7 +468,7 @@ TEST(McpRelayTlsProcess, client)
     ASSERT_EQ(networks.size(), 1);
     ASSERT_EQ(networks.first().toObject().value("networkName").toString(), fixtureNetwork);
 
-    ASSERT_NO_FATAL_FAILURE(verifyNetworkCreation(client));
+    ASSERT_NO_FATAL_FAILURE(verifyDefaultCodecCompatibility(client));
     ASSERT_NO_FATAL_FAILURE(verifyRemovedCoreIsNotReused(client, accountId));
 
     QSaveFile completed(fixturePath("client-completed"));
