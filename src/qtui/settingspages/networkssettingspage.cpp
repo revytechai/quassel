@@ -718,9 +718,14 @@ void NetworksSettingsPage::saveToNetworkInfo(NetworkInfo& info)
         info.codecForServer.clear();
     }
     else {
-        info.codecForEncoding = ui.sendEncoding->currentText().toLatin1();
-        info.codecForDecoding = ui.recvEncoding->currentText().toLatin1();
-        info.codecForServer = ui.serverEncoding->currentText().toLatin1();
+        const auto storeCodec = [](QByteArray& current, const QComboBox* choice, const QByteArray& defaultCodec) {
+            const auto selected = choice->currentText().toLatin1();
+            if (!current.isEmpty() || selected != defaultCodec)
+                current = selected;
+        };
+        storeCodec(info.codecForEncoding, ui.sendEncoding, Network::defaultCodecForEncoding());
+        storeCodec(info.codecForDecoding, ui.recvEncoding, Network::defaultCodecForDecoding());
+        storeCodec(info.codecForServer, ui.serverEncoding, Network::defaultCodecForServer());
     }
     info.useAutoReconnect = ui.autoReconnect->isChecked();
     info.autoReconnectInterval = ui.reconnectInterval->value();
