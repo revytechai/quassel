@@ -36,7 +36,7 @@ TEST(PresetNetworksTest, DalnetUsesVerifiedTlsAndSurvivesTheCoreWireFormat)
     const auto preset = PresetNetworks::networkInfo("DALnet");
     EXPECT_EQ(preset.networkName, QStringLiteral("DALnet"));
     ASSERT_EQ(preset.serverList.size(), 3);
-    EXPECT_EQ(preset.serverList.front().host, QStringLiteral("irc.dal.net"));
+    EXPECT_EQ(preset.serverList.front().host, QStringLiteral("choopa.nj.us.dal.net"));
 
     QByteArray wire;
     QDataStream output(&wire, QIODevice::WriteOnly);
