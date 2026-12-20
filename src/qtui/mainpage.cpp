@@ -20,15 +20,13 @@
 
 #include "mainpage.h"
 
-#include <QImage>
 #include <QLabel>
 #include <QLayout>
-#include <QPainter>
-#include <QPushButton>
+#include <QToolButton>
 
-#include "client.h"
-#include "coreconnectdlg.h"
-#include "icon.h"
+#include "actioncollection.h"
+#include "qtui.h"
+#include "quassel.h"
 
 MainPage::MainPage(QWidget* parent)
     : QWidget(parent)
@@ -39,32 +37,14 @@ MainPage::MainPage(QWidget* parent)
     label->setPixmap(QPixmap(":/pics/quassel-logo.png"));
     layout->addWidget(label);
 
-    if (Quassel::runMode() != Quassel::Monolithic) {
-        _connectButton = new QPushButton(icon::get("network-connect"), tr("Connect to Core..."));
-        _connectButton->setEnabled(Client::coreConnection()->state() == CoreConnection::Disconnected);
+    if (Quassel::runMode() == Quassel::Monolithic)
+        return;
 
-        connect(Client::coreConnection(), &CoreConnection::stateChanged, this, &MainPage::coreConnectionStateChanged);
-        connect(_connectButton, &QAbstractButton::clicked, this, &MainPage::showCoreConnectionDlg);
-        layout->addWidget(_connectButton);
-    }
-}
-
-void MainPage::showCoreConnectionDlg()
-{
-    CoreConnectDlg dlg(this);
-    if (dlg.exec() == QDialog::Accepted) {
-        AccountId accId = dlg.selectedAccount();
-        if (accId.isValid())
-            Client::coreConnection()->connectToCore(accId);
-    }
-}
-
-void MainPage::coreConnectionStateChanged()
-{
-    if (Client::coreConnection()->state() == CoreConnection::Disconnected) {
-        _connectButton->setEnabled(true);
-    }
-    else {
-        _connectButton->setDisabled(true);
+    auto* connectCore = QtUi::actionCollection("General")->action("ConnectCore");
+    if (connectCore) {
+        auto* button = new QToolButton(this);
+        button->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+        button->setDefaultAction(connectCore);
+        layout->addWidget(button);
     }
 }

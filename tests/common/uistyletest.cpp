@@ -20,6 +20,7 @@
 
 #include <vector>
 
+#include <QAction>
 #include <QAbstractItemView>
 #include <QColor>
 #include <QCoreApplication>
@@ -30,15 +31,19 @@
 #include <QImage>
 #include <QMenu>
 #include <QPalette>
+#include <QSignalSpy>
 #include <QString>
 #include <QTemporaryDir>
 #include <QTextStream>
+#include <QToolButton>
 
+#include "actioncollection.h"
 #include "buffermodel.h"
 #include "client.h"
 #include "contextmenuactionprovider.h"
 #include "graphicalui.h"
 #include "integrationtestsupport.h"
+#include "mainpage.h"
 #include "qssparser.h"
 #include "qtui.h"
 #include "quassel.h"
@@ -46,6 +51,27 @@
 #include "uisettings.h"
 #include "uistyle.h"
 #include "icon.h"
+
+TEST(MainPageTest, ConnectButtonUsesTheSharedCoreAction)
+{
+    test::QuasselTestSupport::ensureInitialized(Quassel::ClientOnly);
+    QAction connectCore("Connect to Core");
+    auto* actions = QtUi::actionCollection("General");
+    actions->addAction("ConnectCore", &connectCore);
+    MainPage page;
+
+    auto* button = page.findChild<QToolButton*>();
+    ASSERT_NE(button, nullptr);
+    EXPECT_EQ(button->defaultAction(), &connectCore);
+    QSignalSpy triggered(&connectCore, &QAction::triggered);
+    button->click();
+    EXPECT_EQ(triggered.size(), 1);
+    connectCore.setEnabled(false);
+    EXPECT_FALSE(button->isEnabled());
+    button->click();
+    EXPECT_EQ(triggered.size(), 1);
+    actions->takeAction(&connectCore);
+}
 
 TEST(UiStyleTest, availableThemesList)
 {
