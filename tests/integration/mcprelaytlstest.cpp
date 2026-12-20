@@ -29,6 +29,7 @@
 #include <QUuid>
 
 #include "client.h"
+#include "clientsettings.h"
 #include "core.h"
 #include "coreaccountmodel.h"
 #include "coreconnection.h"
@@ -279,12 +280,39 @@ TEST(McpRelayTlsProcess, client)
     account.setUseKeychain(false);
     account.setStorePassword(false);
     const auto accountId = Client::coreAccountModel()->createOrUpdateAccount(account);
+    CoreAccountSettings accountSettings;
+    EXPECT_FALSE(connection->connectToLastCore());
     QSignalSpy connected(&client, &Client::connected);
     QSignalSpy errors(connection, &CoreConnection::connectionError);
     ASSERT_TRUE(connection->connectToCore(accountId));
     ASSERT_TRUE(Client::isConnected() || connected.wait(startupTimeoutMs))
         << (errors.isEmpty() ? "The client did not synchronize." : qPrintable(errors.front().front().toString()));
     ASSERT_EQ(connection->state(), CoreConnection::Synchronized);
+    ASSERT_EQ(accountSettings.lastAccount(), accountId);
+
+    CoreAccount otherAccount;
+    otherAccount.setAccountName("Different Startup Core");
+    const auto otherAccountId = Client::coreAccountModel()->createOrUpdateAccount(otherAccount);
+    accountSettings.setAutoConnectOnStartup(false);
+    accountSettings.setAutoConnectToFixedAccount(true);
+    accountSettings.setAutoConnectAccount(otherAccountId);
+
+    QSignalSpy disconnected(&client, &Client::disconnected);
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        disconnected.clear();
+        connected.clear();
+        connection->disconnectFromCore();
+        ASSERT_TRUE(!disconnected.isEmpty() || disconnected.wait(shutdownTimeoutMs));
+        ASSERT_EQ(connection->state(), CoreConnection::Disconnected);
+
+        ASSERT_TRUE(connection->connectToLastCore());
+        EXPECT_FALSE(connection->connectToLastCore());
+        ASSERT_TRUE(Client::isConnected() || connected.wait(startupTimeoutMs));
+        EXPECT_EQ(connection->state(), CoreConnection::Synchronized);
+        EXPECT_EQ(connection->currentAccount().accountId(), accountId);
+        EXPECT_EQ(accountSettings.lastAccount(), accountId);
+    }
+
     const auto* peer = qobject_cast<RemotePeer*>(connection->peer().data());
     ASSERT_NE(peer, nullptr);
     ASSERT_TRUE(peer->isEncrypted());

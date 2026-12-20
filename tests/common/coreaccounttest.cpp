@@ -221,15 +221,19 @@ TEST(CoreAccountTest, settingsAccountManagement)
     EXPECT_EQ(retrieved1.value("HostName").toString(), "irc1.example.org");
 
     // Remove account 1
+    settings.setLastAccount(AccountId(1));
     settings.removeAccount(AccountId(1));
     accounts = settings.knownAccounts();
     EXPECT_EQ(accounts.size(), 1);
     EXPECT_FALSE(accounts.contains(AccountId(1)));
     EXPECT_TRUE(accounts.contains(AccountId(2)));
+    EXPECT_FALSE(settings.lastAccount().isValid());
 
     // Clear all
+    settings.setLastAccount(AccountId(2));
     settings.clearAccounts();
     EXPECT_TRUE(settings.knownAccounts().isEmpty());
+    EXPECT_FALSE(settings.lastAccount().isValid());
 }
 
 TEST(CoreAccountTest, settingsAutoConnectOptions)

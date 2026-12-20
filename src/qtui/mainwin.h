@@ -137,6 +137,7 @@ private slots:
     void showChannelList(NetworkId netId = {}, const QString& channelFilters = {}, bool listImmediately = false);
 
     void showNetworkConfig(NetworkId netId = NetworkId());
+    void connectToLastCore();
     void showCoreConnectionDlg();
     void showCoreConfigWizard(const QVariantList&, const QVariantList&);
     void showCoreInfoDlg();

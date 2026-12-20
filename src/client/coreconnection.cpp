@@ -308,6 +308,18 @@ void CoreConnection::reconnectToCore()
     }
 }
 
+bool CoreConnection::connectToLastCore()
+{
+    if (state() != Disconnected)
+        return false;
+
+    if (Quassel::runMode() == Quassel::Monolithic)
+        return connectToCore();
+
+    const AccountId accountId = CoreAccountSettings().lastAccount();
+    return accountId.isValid() && connectToCore(accountId);
+}
+
 bool CoreConnection::connectToCore(AccountId accId)
 {
     if (isConnected())
@@ -342,7 +354,6 @@ bool CoreConnection::connectToCore(AccountId accId)
         }
     }
 
-    s.setLastAccount(accId);
     connectToCurrentAccount();
     return true;
 }
@@ -500,6 +511,9 @@ void CoreConnection::networkInitDone()
 void CoreConnection::checkSyncState()
 {
     if (_netsToSync.isEmpty() && state() >= Synchronizing) {
+        if (!currentAccount().isInternal())
+            CoreAccountSettings().setLastAccount(currentAccount().accountId());
+
         setState(Synchronized);
         setProgressText(tr("Synchronized to %1").arg(currentAccount().accountName()));
         setProgressMaximum(-1);

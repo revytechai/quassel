@@ -20,6 +20,8 @@
 
 #include "favouritechannels.h"
 
+#include <algorithm>
+
 #include <QLabel>
 #include <QListWidget>
 #include <QMenu>
@@ -27,13 +29,16 @@
 #include <QSignalBlocker>
 #include <QVBoxLayout>
 
-#include "clientsettings.h"
+#include "bufferview.h"
+#include "coreaccount.h"
 #include "networkmodel.h"
+#include "qtuisettings.h"
 
 FavouriteChannels::FavouriteChannels(NetworkModel* model, QWidget* parent)
     : QWidget(parent)
     , _model(model)
     , _list(new QListWidget(this))
+    , _window(parent)
 {
     setObjectName("FavouriteChannels");
     auto* layout = new QVBoxLayout(this);
@@ -62,15 +67,20 @@ FavouriteChannels::FavouriteChannels(NetworkModel* model, QWidget* parent)
     hide();
 }
 
-void FavouriteChannels::setAccount(AccountId accountId, const QUuid& uuid)
+void FavouriteChannels::setAccount(const CoreAccount& account)
 {
-    _accountId = accountId;
-    // Distinguish account incarnations even if a deleted account's session
-    // stays open while the numeric ID is given to another Core.
-    _settingsKey = uuid.isNull() ? QStringLiteral("Buffers") : QStringLiteral("Buffers-%1").arg(uuid.toString(QUuid::WithoutBraces));
+    // Account UUIDs identify remote accounts across connections. Keep the
+    // internal Core's list stable even before its account record is saved.
+    _settingsKey.clear();
+    if (account.isValid()) {
+        if (account.isInternal())
+            _settingsKey = QStringLiteral("Internal");
+        else if (!account.uuid().isNull())
+            _settingsKey = account.uuid().toString(QUuid::WithoutBraces);
+    }
     _order.clear();
-    if (_accountId.isValid()) {
-        const auto stored = CoreAccountSettings("FavouriteChannels").accountValue(_accountId, _settingsKey).toList();
+    if (!_settingsKey.isEmpty()) {
+        const auto stored = QtUiSettings("FavouriteChannels").value(_settingsKey).toList();
         QSet<BufferId> seen;
         for (const auto& value : stored) {
             const BufferId id(value.toInt());
@@ -83,9 +93,26 @@ void FavouriteChannels::setAccount(AccountId accountId, const QUuid& uuid)
     refresh();
 }
 
+void FavouriteChannels::attachToChatList(const QList<BufferViewDock*>& docks)
+{
+    const auto active = std::find_if(docks.cbegin(), docks.cend(), [](const auto* dock) { return dock->isActive() && !dock->isHidden(); });
+    const auto firstVisible = std::find_if(docks.cbegin(), docks.cend(), [](const auto* dock) { return !dock->isHidden(); });
+    const auto target = active == docks.cend() ? firstVisible : active;
+    if (target == docks.cend()) {
+        hide();
+        if (parentWidget() != _window)
+            setParent(_window);
+        return;
+    }
+
+    if (parentWidget() != (*target)->QDockWidget::widget())
+        (*target)->addHeaderWidget(this);
+    setVisible(_list->count() > 0);
+}
+
 void FavouriteChannels::addChannelAction(QMenu* menu, BufferId buffer)
 {
-    if (!_accountId.isValid() || _model->bufferType(buffer) != BufferInfo::ChannelBuffer)
+    if (_settingsKey.isEmpty() || _model->bufferType(buffer) != BufferInfo::ChannelBuffer)
         return;
 
     const bool favourite = _order.contains(buffer);
@@ -96,7 +123,7 @@ void FavouriteChannels::addChannelAction(QMenu* menu, BufferId buffer)
 
 void FavouriteChannels::setFavourite(BufferId buffer, bool favourite)
 {
-    if (!_accountId.isValid() || _model->bufferType(buffer) != BufferInfo::ChannelBuffer)
+    if (_settingsKey.isEmpty() || _model->bufferType(buffer) != BufferInfo::ChannelBuffer)
         return;
 
     const bool alreadyFavourite = _order.contains(buffer);
@@ -177,7 +204,7 @@ void FavouriteChannels::refresh()
             }
         }
     }
-    setVisible(row > 0);
+    setVisible(row > 0 && (!_window || parentWidget() != _window));
 }
 
 void FavouriteChannels::save()
@@ -185,5 +212,5 @@ void FavouriteChannels::save()
     QVariantList values;
     for (auto id : _order)
         values.append(id.toInt());
-    CoreAccountSettings("FavouriteChannels").setAccountValue(_accountId, _settingsKey, values);
+    QtUiSettings("FavouriteChannels").setValue(_settingsKey, values);
 }

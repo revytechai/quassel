@@ -146,25 +146,16 @@ QVariantMap CoreAccountSettings::retrieveAccountData(AccountId id) const
 
 void CoreAccountSettings::setAccountValue(const QString& key, const QVariant& value)
 {
-    setAccountValue(Client::currentCoreAccount().accountId(), key, value);
+    if (!Client::currentCoreAccount().isValid())
+        return;
+    setLocalValue(QString("%1/%2/%3").arg(Client::currentCoreAccount().accountId().toInt()).arg(_subgroup).arg(key), value);
 }
 
 QVariant CoreAccountSettings::accountValue(const QString& key, const QVariant& def) const
 {
-    return accountValue(Client::currentCoreAccount().accountId(), key, def);
-}
-
-void CoreAccountSettings::setAccountValue(AccountId account, const QString& key, const QVariant& value)
-{
-    if (account.isValid())
-        setLocalValue(QString("%1/%2/%3").arg(account.toInt()).arg(_subgroup).arg(key), value);
-}
-
-QVariant CoreAccountSettings::accountValue(AccountId account, const QString& key, const QVariant& def) const
-{
-    if (!account.isValid())
-        return {};
-    return localValue(QString("%1/%2/%3").arg(account.toInt()).arg(_subgroup).arg(key), def);
+    if (!Client::currentCoreAccount().isValid())
+        return QVariant();
+    return localValue(QString("%1/%2/%3").arg(Client::currentCoreAccount().accountId().toInt()).arg(_subgroup).arg(key), def);
 }
 
 void CoreAccountSettings::setJumpKeyMap(const QHash<int, BufferId>& keyMap)
@@ -212,12 +203,15 @@ QSet<int> CoreAccountSettings::bufferViewOverlay() const
 void CoreAccountSettings::removeAccount(AccountId id)
 {
     removeLocalKey(QString("%1").arg(id.toInt()));
+    if (lastAccount() == id)
+        removeLocalKey("LastAccount");
 }
 
 void CoreAccountSettings::clearAccounts()
 {
     for (const QString& key : localChildGroups())
         removeLocalKey(key);
+    removeLocalKey("LastAccount");
 }
 
 bool CoreAccountSettings::checkAndMigrateFlatpakConfig(const QString& flatpakConfigPath)

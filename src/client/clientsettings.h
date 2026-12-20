@@ -77,8 +77,6 @@ public:
 
     void setAccountValue(const QString& key, const QVariant& data);
     QVariant accountValue(const QString& key, const QVariant& def = QVariant()) const;
-    void setAccountValue(AccountId account, const QString& key, const QVariant& data);
-    QVariant accountValue(AccountId account, const QString& key, const QVariant& def = {}) const;
 
 protected:
     QString keyForNotify(const QString& key) const override;
