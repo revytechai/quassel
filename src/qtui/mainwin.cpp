@@ -352,6 +352,19 @@ void MainWin::updateIcon()
     setWindowIcon(icon);
 }
 
+void MainWin::setupCoreConnectionActions(ActionCollection* collection)
+{
+    auto* connectCore = collection->addAction(
+        "ConnectCore", new Action(icon::get({"connect-quassel", "network-connect"}), tr("&Connect to Core"), collection, this, &MainWin::connectToLastCore));
+    auto* chooseCoreAccount = collection->addAction(
+        "ChooseCoreAccount", new Action(tr("Choose Core Account..."), collection, this, &MainWin::showCoreConnectionDlg));
+    connect(Client::coreConnection(), &CoreConnection::stateChanged, this, [connectCore, chooseCoreAccount](auto state) {
+        const bool disconnected = state == CoreConnection::Disconnected;
+        connectCore->setEnabled(disconnected);
+        chooseCoreAccount->setEnabled(disconnected);
+    });
+}
+
 /* #lizard forgives -- legacy Quassel UI action initialization exceeds 100 lines */
 void MainWin::setupActions()
 {
@@ -359,11 +372,10 @@ void MainWin::setupActions()
     ActionCollection* coll = QtUi::actionCollection("General", tr("General"));
 
     // File
+    setupCoreConnectionActions(coll);
     /* CPD-OFF -- action collection initialization */
     coll->addActions(
-        {{"ConnectCore", new Action(icon::get({"connect-quassel", "network-connect"}), tr("&Connect to Core"), coll, this, &MainWin::connectToLastCore)},
-         {"ChooseCoreAccount", new Action(tr("Choose Core Account..."), coll, this, &MainWin::showCoreConnectionDlg)},
-         {"DisconnectCore",
+        {{"DisconnectCore",
           new Action(icon::get({"disconnect-quassel", "network-disconnect"}), tr("&Disconnect from Core"), coll, Client::instance(), &Client::disconnectFromCore)},
          {"ChangePassword", new Action(icon::get("dialog-password"), tr("Change &Password..."), coll, this, &MainWin::showPasswordChangeDlg)},
          {"CoreInfo", new Action(icon::get("help-about"), tr("Core &Info..."), coll, this, &MainWin::showCoreInfoDlg)},
@@ -371,13 +383,6 @@ void MainWin::setupActions()
           new Action(icon::get("configure"), tr("Configure &Networks..."), coll, this, &MainWin::onConfigureNetworksTriggered)},
          {"Quit", new Action(icon::get("application-exit"), tr("&Quit"), coll, Quassel::instance(), &Quassel::quit, Qt::CTRL | Qt::Key_Q)}});
     /* CPD-ON */
-    auto* connectCore = coll->action("ConnectCore");
-    auto* chooseCoreAccount = coll->action("ChooseCoreAccount");
-    connect(Client::coreConnection(), &CoreConnection::stateChanged, this, [connectCore, chooseCoreAccount](auto state) {
-        const bool disconnected = state == CoreConnection::Disconnected;
-        connectCore->setEnabled(disconnected);
-        chooseCoreAccount->setEnabled(disconnected);
-    });
 
     // View
     coll->addAction("ConfigureBufferViews", new Action(tr("&Configure Chat Lists..."), coll, this, &MainWin::onConfigureViewsTriggered));

@@ -260,6 +260,7 @@ private:
     TitleSetter _titleSetter;
 
     void setupActions();
+    void setupCoreConnectionActions(ActionCollection* collection);
     void setupBufferWidget();
     void attachFavouriteChannels();
     void setupMenus();
