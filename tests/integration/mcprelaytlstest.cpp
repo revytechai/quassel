@@ -336,12 +336,16 @@ void verifyNetworkCreation(Client& client, bool legacyCore)
         EXPECT_EQ(network->codecForDecoding(), Network::defaultCodecForDecoding());
 
         auto update = network->networkInfo();
+        update.codecForServer = "ISO-8859-15";
+        Client::updateNetwork(update);
+        QTRY_COMPARE(network->codecForServer(), QByteArray("ISO-8859-15"));
+
         update.codecForServer.clear();
         update.codecForEncoding.clear();
         update.codecForDecoding = "UTF-8";
         Client::updateNetwork(update);
         QTRY_COMPARE(network->codecForDecoding(), QByteArray("UTF-8"));
-        EXPECT_EQ(network->codecForServer(), Network::defaultCodecForServer());
+        QTRY_COMPARE(network->codecForServer(), Network::defaultCodecForServer());
         EXPECT_EQ(network->codecForEncoding(), Network::defaultCodecForEncoding());
     }
     else {

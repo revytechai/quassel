@@ -43,6 +43,17 @@
 
 #include "settingspages/identitiessettingspage.h"
 
+namespace {
+bool matchesRequestedNetwork(NetworkInfo actual, const NetworkInfo& requested)
+{
+    // The Core assigns the ID on create and keeps skipped capabilities sorted.
+    actual.networkId = requested.networkId;
+    auto expected = Client::networkInfoForCore(requested);
+    expected.skipCaps.sort();
+    return Client::networkInfoForCore(actual) == expected;
+}
+}
+
 NetworksSettingsPage::NetworksSettingsPage(QWidget* parent)
     : SettingsPage(tr("IRC"), tr("Networks"), parent)
 {
@@ -133,7 +144,7 @@ void NetworksSettingsPage::save()
             ++i;
         }
         else {
-            if ((*i) != Client::network((*i).networkId)->networkInfo()) {
+            if (!matchesRequestedNetwork(Client::network((*i).networkId)->networkInfo(), *i)) {
                 toUpdate.append(*i);
             }
             ++i;
@@ -267,7 +278,7 @@ bool NetworksSettingsPage::testHasChanged()
     for (const NetworkId& id : ids) {
         if (id < 0)
             return true;
-        if (Client::network(id)->networkInfo() != networkInfos[id])
+        if (!matchesRequestedNetwork(Client::network(id)->networkInfo(), networkInfos[id]))
             return true;
     }
     return false;
@@ -644,18 +655,17 @@ void NetworksSettingsPage::displayNetwork(NetworkId id)
         ui.sasl->setChecked(info.useSasl);
         ui.saslAccount->setText(info.saslAccount);
         ui.saslPassword->setText(info.saslPassword);
-        if (info.codecForEncoding.isEmpty()) {
-            ui.sendEncoding->setCurrentIndex(ui.sendEncoding->findText(Network::defaultCodecForEncoding()));
-            ui.recvEncoding->setCurrentIndex(ui.recvEncoding->findText(Network::defaultCodecForDecoding()));
-            ui.serverEncoding->setCurrentIndex(ui.serverEncoding->findText(Network::defaultCodecForServer()));
-            ui.useCustomEncodings->setChecked(false);
-        }
-        else {
-            ui.sendEncoding->setCurrentIndex(ui.sendEncoding->findText(info.codecForEncoding));
-            ui.recvEncoding->setCurrentIndex(ui.recvEncoding->findText(info.codecForDecoding));
-            ui.serverEncoding->setCurrentIndex(ui.serverEncoding->findText(info.codecForServer));
-            ui.useCustomEncodings->setChecked(true);
-        }
+        const auto codecs = Client::networkInfoForCore(info);
+        const auto defaults = Client::networkInfoForCore(NetworkInfo{});
+        ui.useCustomEncodings->setChecked(codecs.codecForEncoding != defaults.codecForEncoding
+                                         || codecs.codecForDecoding != defaults.codecForDecoding
+                                         || codecs.codecForServer != defaults.codecForServer);
+        ui.sendEncoding->setCurrentIndex(ui.sendEncoding->findText(
+            codecs.codecForEncoding.isEmpty() ? Network::defaultCodecForEncoding() : codecs.codecForEncoding));
+        ui.recvEncoding->setCurrentIndex(ui.recvEncoding->findText(
+            codecs.codecForDecoding.isEmpty() ? Network::defaultCodecForDecoding() : codecs.codecForDecoding));
+        ui.serverEncoding->setCurrentIndex(ui.serverEncoding->findText(
+            codecs.codecForServer.isEmpty() ? Network::defaultCodecForServer() : codecs.codecForServer));
         ui.autoReconnect->setChecked(info.useAutoReconnect);
         ui.reconnectInterval->setValue(info.autoReconnectInterval);
         ui.reconnectRetries->setValue(info.autoReconnectRetries);
@@ -1420,16 +1430,6 @@ void CapsEditDlg::on_skipCapsEdit_textChanged(const QString& text)
  * SaveNetworksDlg
  *************************************************************************/
 
-namespace {
-bool matchesRequestedNetwork(NetworkInfo actual, NetworkInfo requested)
-{
-    // The Core assigns the ID on create and keeps skipped capabilities sorted.
-    actual.networkId = requested.networkId;
-    requested.skipCaps.sort();
-    return actual == requested;
-}
-}
-
 SaveNetworksDlg::SaveNetworksDlg(const QList<NetworkInfo>& toCreate,
                                  const QList<NetworkInfo>& toUpdate,
                                  const QList<NetworkId>& toRemove,
@@ -1445,7 +1445,7 @@ SaveNetworksDlg::SaveNetworksDlg(const QList<NetworkInfo>& toCreate,
     _progressBar->setValue(0);
 
     for (const auto& info : toCreate)
-        _pendingCreations.insert(info.networkName, Client::networkInfoForCore(info));
+        _pendingCreations.insert(info.networkName, info);
     _pendingRemovals = QSet<NetworkId>(toRemove.cbegin(), toRemove.cend());
     connect(Client::instance(), &Client::networkCreated, this, &SaveNetworksDlg::acknowledgeCreatedNetwork);
     connect(Client::instance(), &Client::networkRemoved, this, [this](NetworkId id) {
@@ -1472,10 +1472,9 @@ SaveNetworksDlg::SaveNetworksDlg(const QList<NetworkInfo>& toCreate,
             const auto* net = Client::network(info.networkId);
             if (net) {
                 _pendingUpdates.insert(info.networkId);
-                const auto expected = Client::networkInfoForCore(info);
-                connect(net, &SyncableObject::updatedRemotely, this, [this, net, expected] {
-                    if (_pendingUpdates.contains(expected.networkId) && matchesRequestedNetwork(net->networkInfo(), expected)) {
-                        _pendingUpdates.remove(expected.networkId);
+                connect(net, &SyncableObject::updatedRemotely, this, [this, net, info] {
+                    if (_pendingUpdates.contains(info.networkId) && matchesRequestedNetwork(net->networkInfo(), info)) {
+                        _pendingUpdates.remove(info.networkId);
                         clientEvent();
                     }
                 });
