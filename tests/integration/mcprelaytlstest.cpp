@@ -285,6 +285,20 @@ void verifyRepeatedCoreReconnect(Client& client, AccountId accountId)
         EXPECT_EQ(accountSettings.lastSuccessfulAccount(), uuid);
     }
 }
+
+void verifyRemovedCoreIsNotReused(Client& client, AccountId accountId)
+{
+    auto* connection = Client::coreConnection();
+    QSignalSpy disconnected(&client, &Client::disconnected);
+    connection->disconnectFromCore();
+    ASSERT_TRUE(!disconnected.isEmpty() || disconnected.wait(shutdownTimeoutMs));
+    auto* model = Client::coreAccountModel();
+    model->removeAccount(accountId);
+    model->save();
+    ASSERT_EQ(model->createOrUpdateAccount(CoreAccount{}), accountId);
+    EXPECT_FALSE(connection->connectToLastCore());
+    EXPECT_EQ(connection->state(), CoreConnection::Disconnected);
+}
 }
 
 TEST(McpRelayTlsProcess, client)
@@ -389,15 +403,7 @@ TEST(McpRelayTlsProcess, client)
     ASSERT_EQ(networks.size(), 1);
     ASSERT_EQ(networks.first().toObject().value("networkName").toString(), fixtureNetwork);
 
-    QSignalSpy disconnected(&client, &Client::disconnected);
-    connection->disconnectFromCore();
-    ASSERT_TRUE(!disconnected.isEmpty() || disconnected.wait(shutdownTimeoutMs));
-    auto* model = Client::coreAccountModel();
-    model->removeAccount(accountId);
-    model->save();
-    ASSERT_EQ(model->createOrUpdateAccount(CoreAccount{}), accountId);
-    EXPECT_FALSE(connection->connectToLastCore());
-    EXPECT_EQ(connection->state(), CoreConnection::Disconnected);
+    ASSERT_NO_FATAL_FAILURE(verifyRemovedCoreIsNotReused(client, accountId));
 
     QSaveFile completed(fixturePath("client-completed"));
     ASSERT_TRUE(completed.open(QIODevice::WriteOnly));
